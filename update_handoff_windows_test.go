@@ -167,7 +167,22 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 	// exercised below separately without removing any provenance marker.
 	selectRecord(selected)
 	restarted := run()
-	h = qaWaitReplacement(t, uint32(restarted.Process.Pid))
+	var security string
+	h, security = qaWaitReplacement(t, uint32(restarted.Process.Pid))
+	if security != "" {
+		marker, err := os.ReadFile(install + ":Zone.Identifier")
+		if err != nil || !strings.Contains(string(marker), "ZoneId=3") {
+			t.Fatalf("Windows prompt without preserved Internet provenance: %v", err)
+		}
+		old := qaFindPet(0)
+		if old == 0 || qaWindowPID(old) != uint32(restarted.Process.Pid) || qaFindPet(old) != 0 {
+			t.Fatal("security prompt must leave only the incumbent running until confirmed")
+		}
+		t.Logf("Confirmed v1.9.4 is still visible while Windows asks before opening the Internet-marked candidate: %s", security)
+		// Do not approve, dismiss or change the protection prompt. The test
+		// cleanup shuts down just this throwaway incumbent process.
+		return
+	}
 	if !stringsEqualPath(qaImagePath(t, h), install) {
 		t.Fatalf("the visible pet did not switch to the selected executable: %q", qaImagePath(t, h))
 	}
@@ -237,15 +252,85 @@ func qaVisibleOtherPet(previousPID uint32) uintptr {
 	return 0
 }
 
-func qaWaitReplacement(t *testing.T, previousPID uint32) uintptr {
+func qaWaitReplacement(t *testing.T, previousPID uint32) (uintptr, string) {
 	t.Helper()
-	for until := time.Now().Add(12 * time.Second); time.Now().Before(until); time.Sleep(60 * time.Millisecond) {
+	readDialogs := qaDialogReader()
+	var details []string
+	var next time.Time
+	for until := time.Now().Add(18 * time.Second); time.Now().Before(until); time.Sleep(60 * time.Millisecond) {
 		if h := qaVisibleOtherPet(previousPID); h != 0 && qaFindPet(0) == h && qaFindPet(h) == 0 {
-			return h
+			return h, ""
+		}
+		if time.Now().After(next) {
+			next = time.Now().Add(400 * time.Millisecond)
+			details = readDialogs()
+			for _, d := range details {
+				if looksLikeWindowsSecurity(d) {
+					return 0, d
+				}
+			}
 		}
 	}
-	t.Fatalf("the confirmed replacement did not become the only visible pet; Windows titles: %v", qaWindowTitles())
-	return 0
+	t.Fatalf("the replacement neither opened nor requested Windows confirmation; windows: %v, dialogs: %v", qaWindowTitles(), details)
+	return 0, ""
+}
+
+// Do not infer a security prompt from an unidentified window or a timeout.
+func looksLikeWindowsSecurity(detail string) bool {
+	detail = strings.ToLower(strings.ReplaceAll(detail, "&", ""))
+	return strings.Contains(detail, "open file - security warning") ||
+		strings.Contains(detail, "open file – security warning") ||
+		strings.Contains(detail, "windows protected your pc") ||
+		strings.Contains(detail, "microsoft defender smartscreen") ||
+		(strings.Contains(detail, "publisher") && strings.Contains(detail, "run") &&
+			strings.Contains(detail, "cancel") && strings.Contains(detail, ".exe"))
+}
+
+func qaDialogReader() func() []string {
+	var windows []string
+	var children []string
+	send := user32.NewProc("SendMessageTimeoutW")
+	title := user32.NewProc("GetWindowTextW")
+	class := user32.NewProc("GetClassNameW")
+	enumChild := user32.NewProc("EnumChildWindows")
+	enum := user32.NewProc("EnumWindows")
+	child := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+		if len(children) >= 28 {
+			return 0
+		}
+		var text [640]uint16
+		var result uintptr
+		// Read child labels only; never click buttons or close a security dialog.
+		if ok, _, _ := send.Call(hwnd, 0x000d, uintptr(len(text)), uintptr(unsafe.Pointer(&text[0])),
+			3, 70, uintptr(unsafe.Pointer(&result))); ok != 0 && result != 0 {
+			children = append(children, syscall.UTF16ToString(text[:]))
+		}
+		return 1
+	})
+	top := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+		if visible, _, _ := petWindowVisible.Call(hwnd); visible == 0 {
+			return 1
+		}
+		var t, c [256]uint16
+		title.Call(hwnd, uintptr(unsafe.Pointer(&t[0])), uintptr(len(t)))
+		class.Call(hwnd, uintptr(unsafe.Pointer(&c[0])), uintptr(len(c)))
+		name, kind := syscall.UTF16ToString(t[:]), syscall.UTF16ToString(c[:])
+		low := strings.ToLower(name + " " + kind)
+		if name == "" || kind == "TwoBDesktopPetWindow" ||
+			(kind != "#32770" && !strings.Contains(low, "dialog") && !strings.Contains(low, "smartscreen") &&
+				!strings.Contains(low, "security") && !strings.Contains(low, "2b desktop pet")) {
+			return 1
+		}
+		children = children[:0]
+		enumChild.Call(hwnd, child, 0)
+		windows = append(windows, name+" ("+kind+"): "+strings.Join(children, " | "))
+		return 1
+	})
+	return func() []string {
+		windows = windows[:0]
+		enum.Call(top, 0)
+		return windows
+	}
 }
 
 func qaFindPet(after uintptr) uintptr {

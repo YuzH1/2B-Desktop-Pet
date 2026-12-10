@@ -66,6 +66,7 @@ jobs:
           $env:TWO_B_OLD_TAG = 'v1.9.4'
           go test -buildvcs=false -count=1 -v -timeout=2m -run '^TestWindowsUpdateHandoff$' .
       - name: WASAPI playback loopback (when an output device is available)
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $service = Get-Service Audiosrv -ErrorAction SilentlyContinue
@@ -74,3 +75,10 @@ jobs:
           }
           $env:TWO_B_ISOLATED_WINDOWS_AUDIO = 'auto'
           go test -buildvcs=false -count=1 -v -timeout=1m -run '^TestNativeMusicLoopback$' .
+      - name: Preserve the tested Windows x64 executable
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tested-v1.9.5-windows-x64
+          path: ${{ runner.temp }}/2B desktop update test/2B-v1.9.5.exe
+          if-no-files-found: error
+          retention-days: 2

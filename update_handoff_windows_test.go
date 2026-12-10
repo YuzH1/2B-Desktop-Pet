@@ -45,6 +45,8 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 
 	home := t.TempDir()
 	t.Setenv("LOCALAPPDATA", home)
+	trace := filepath.Join(home, "bootstrap.log")
+	t.Setenv("TWO_B_HARNESS_TRACE", trace)
 	repo := "yuzh1/2b-desktop-pet"
 	channel := sha256.Sum256([]byte(repo + "|" + runtime.GOARCH))
 	root := filepath.Join(home, "2B Desktop Pet", "Updates", hex.EncodeToString(channel[:10]))
@@ -168,7 +170,7 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 	selectRecord(selected)
 	restarted := run()
 	var security string
-	h, security = qaWaitReplacement(t, uint32(restarted.Process.Pid))
+	h, security = qaWaitReplacement(t, uint32(restarted.Process.Pid), install, trace)
 	if security != "" {
 		marker, err := os.ReadFile(install + ":Zone.Identifier")
 		if err != nil || !strings.Contains(string(marker), "ZoneId=3") {
@@ -252,14 +254,18 @@ func qaVisibleOtherPet(previousPID uint32) uintptr {
 	return 0
 }
 
-func qaWaitReplacement(t *testing.T, previousPID uint32) (uintptr, string) {
+func qaWaitReplacement(t *testing.T, previousPID uint32, installed, trace string) (uintptr, string) {
 	t.Helper()
 	readDialogs := qaDialogReader()
 	var details []string
+	var observedPID uint32
 	var next time.Time
-	for until := time.Now().Add(18 * time.Second); time.Now().Before(until); time.Sleep(60 * time.Millisecond) {
-		if h := qaVisibleOtherPet(previousPID); h != 0 && qaFindPet(0) == h && qaFindPet(h) == 0 {
-			return h, ""
+	for until := time.Now().Add(24 * time.Second); time.Now().Before(until); time.Sleep(60 * time.Millisecond) {
+		if h := qaVisibleOtherPet(previousPID); h != 0 {
+			observedPID = qaWindowPID(h)
+			if qaFindPet(0) == h && qaFindPet(h) == 0 {
+				return h, ""
+			}
 		}
 		if time.Now().After(next) {
 			next = time.Now().Add(400 * time.Millisecond)
@@ -271,6 +277,9 @@ func qaWaitReplacement(t *testing.T, previousPID uint32) (uintptr, string) {
 			}
 		}
 	}
+	marker, markErr := os.ReadFile(installed + ":Zone.Identifier")
+	log, logErr := os.ReadFile(trace)
+	t.Logf("launch stage: zone=%q (%v), replacement PID=%d, bootstrap=%s (%v)", marker, markErr, observedPID, log, logErr)
 	t.Fatalf("the replacement neither opened nor requested Windows confirmation; windows: %v, dialogs: %v", qaWindowTitles(), details)
 	return 0, ""
 }

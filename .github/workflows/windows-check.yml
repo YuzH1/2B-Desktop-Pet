@@ -65,6 +65,10 @@ jobs:
           $env:TWO_B_OLD_EXE = $env:TWO_B_LATEST_EXE
           $env:TWO_B_OLD_TAG = 'v1.9.4'
           go test -buildvcs=false -count=1 -v -timeout=2m -run '^TestWindowsUpdateHandoff$' .
+          if ($LASTEXITCODE -ne 0) {
+            ./tools/trace-v194.ps1
+            exit 1
+          }
       - name: WASAPI playback loopback (when an output device is available)
         if: ${{ !cancelled() }}
         shell: pwsh

@@ -1,0 +1,36 @@
+# 2B Desktop Pet
+
+Standalone Windows 10/11 desktop companion. The small-hop 2B sprite atlas and 16 standalone-only gaze in-betweens are embedded at build time. No runtime dependency on ChatGPT, external asset paths, registry settings, or a server. The application reads the current cursor coordinate using `GetCursorPos` and uses a per-pixel-alpha layered window for the desktop overlay. It selects from 32 clockwise poses with angular hysteresis and renders exactly one source pose per refresh; the redraw target is a 16 ms interval. Stationary gaze animates breathing and occasional head tilts by locally sampling one BGRA sprite; the feet stay planted. Movement detection ignores small pointer jitter and gently reduces idle motion when tracking resumes. The default local-attention mode uses separate enter and leave radii; the context menu also supports always following or no following. Single click adds blush and a small procedural heart to one sprite, double click triggers hop and landing sparkles, and a steady dwell over the hair plays the existing wave cycle once. Two deliberate left/right sweeps over the hair within one visit trigger a shy nod; a stationary hover can still wave. The context menu summons or dismisses an animated transparent-PNG Pod 042, which leaves automatically after about five seconds. There are no sounds or unsolicited pop-ups. A session-local named Win32 mutex rejects subsequent launches of the current version and newer compatible copies. This release also detects a legacy standalone window if it is already open.
+
+## Build and verify
+
+Install Go 1.22 or later. The program uses only its standard library.
+
+In PowerShell, from the source folder:
+
+```powershell
+go test -buildvcs=false ./...
+$env:CGO_ENABLED = "0"
+$env:GOOS = "windows"
+$env:GOARCH = "amd64"
+go build -buildvcs=false -trimpath -ldflags "-s -w -H=windowsgui" -o 2B-Desktop-Pet-x64.exe .
+$env:GOARCH = "arm64"
+go build -buildvcs=false -trimpath -ldflags "-s -w -H=windowsgui" -o 2B-Desktop-Pet-ARM64.exe .
+```
+
+The automated geometry tests cover all 32 gaze directions, the north wrap at slow and fast pointer speeds, the near-cursor dead zone, single-pose rendering, smaller pixel jumps on each side of every in-between at all three sizes, and full overwrite of stale pixels during the hop. Additional tests cover breathing during a fixed gaze, fast resumption of tracking, slow pointer movement, and per-pixel tests that the breathing motion uses one pose and leaves the feet unchanged. Interaction tests cover enter/leave hysteresis, tap versus drag or cancelled capture, one wave per dwell, and the lifetime and pixel footprint of reaction marks. Additional tests cover the head-pat gesture versus jitter/hover/tap, and Pod movement, footprint and full removal. The Windows tests also exercise the mutex from a second process, then verify that restart is possible. Windows has an optional integration test for an isolated test display. It directly moves that display's cursor and therefore is skipped by default; set TWO_B_ISOLATED_WINDOWS_SMOKE=1 only in a dedicated test session.
+
+Manual validation: launch the matching executable; verify that approaching and leaving the nearby zone turns gaze on and off, move the cursor over the hair for one second to wave, click for blush, double-click for a hop and landing sparkle, then drag the companion and check that no heart appears. Move the pointer left-right-left across the hair to test the nod. Try summoning and immediately dismissing Pod from the right-click menu, and verify it also leaves automatically. Use that menu to change gaze mode, resize or exit. There is no installer or background service.
+
+## Regenerating the 32-direction art
+
+Run `python tools/render_gaze32.py` with Pillow, NumPy and SciPy installed. It uses one key sprite per new pose, deforms the head to intermediate landmarks and leaves the feet fixed. Original art and the ChatGPT sprite sheet are unchanged. When regenerating for QA, use `--proof path/to/review` to inspect each old pose, its new in-between and the next old pose together. These Python dependencies are not required to build or run the Windows app.
+
+The original fan-art Pod 042 raster is embedded from `assets/pod042.png`. Its shape was referenced to the [official NieR:Automata character art](https://www.jp.square-enix.com/nierautomata/character/), with material and lighting matched to the desktop companion. The controls and visit duration are unchanged. The app uses a 32-frame raster atlas `assets/pod042-motion.png`, with the lower joints animated and original housing preserved. Recreate the atlas with `python tools/render_pod_motion.py` (requires Pillow, NumPy and SciPy; those are not needed to build or run). The Pod advances even without mouse input; there is no SVG or frame crossfade.
+
+
+## GitHub release channel
+
+Build with `-ldflags "-s -w -H=windowsgui -X main.appVersion=v1.8.0 -X main.releaseRepo=YuzH1/2B-Desktop-Pet"`. Use the same version in the release tag. Upload both raw GUI executables as release assets with the exact names `2B-Desktop-Pet-x64.exe` and `2B-Desktop-Pet-ARM64.exe`. The ZIP is optional for manual install and is not consumed by the updater. Use a regular public, stable release, not a draft or prerelease. The updater requires the GitHub-reported SHA-256. Keep the source archive separate; never add it to a binary-only public repository.
+
+The updater is manual, anonymous HTTPS, and shows the exact GitHub location before it downloads an executable. The old portable EXE remains untouched; each confirmed version gets its own per-user directory. The app verifies the digest and PE architecture. It does not disable or bypass Windows protection. Tests use a deterministic mock GitHub transport; a real connected release and a Windows desktop are needed to verify the complete live path.

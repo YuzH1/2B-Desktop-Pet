@@ -1,0 +1,145 @@
+//go:build windows
+
+package main
+
+import (
+	"bytes"
+	"math"
+	"os"
+	"runtime"
+	"testing"
+	"time"
+	"unsafe"
+)
+
+// Run ONLY with a private Windows-compatible display. The test drives the
+// test display's actual system pointer and restores its original position.
+func TestNativeWindowsOverlay(t *testing.T) {
+	if os.Getenv("TWO_B_ISOLATED_WINDOWS_SMOKE") != "1" {
+		t.Skip("requires an isolated Windows desktop")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	setPos := user32.NewProc("SetCursorPos")
+	windowRect := user32.NewProc("GetWindowRect")
+	visible := user32.NewProc("IsWindowVisible")
+	old, ok := pointer()
+	if !ok {
+		t.Fatal("private smoke-test display has no pointer")
+	}
+	defer setPos.Call(uintptr(old.x), uintptr(old.y))
+	a, err := startDesktop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.close()
+	if v, _, _ := visible.Call(a.hwnd); v == 0 {
+		t.Fatal("the layered window is not visible")
+	}
+	work := workArea(old)
+	a.where = point{(work.left+work.right)/2 - 72, (work.top+work.bottom)/2 - 78}
+	a.clampToWorkArea()
+	now := time.Now()
+	if err := a.draw(now, true); err != nil {
+		t.Fatal(err)
+	}
+	var actual rect
+	yes, _, _ := windowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&actual)))
+	if yes == 0 || actual.left != a.where.x || actual.top != a.where.y ||
+		actual.right-actual.left != int32(a.area.image.width) {
+		t.Fatalf("logical / layered position mismatch: %+v / %+v", a.where, actual)
+	}
+	c := a.center()
+	for dir := 0; dir < steps; dir++ {
+		angle := float64(dir) * directionStep
+		moveTo := point{c.x + int32(math.Round(120*math.Sin(angle))), c.y - int32(math.Round(120*math.Cos(angle)))}
+		moved, _, _ := setPos.Call(uintptr(moveTo.x), uintptr(moveTo.y))
+		if moved == 0 {
+			t.Fatal("the native system cursor did not move")
+		}
+		after, ok := pointer()
+		if !ok || after != moveTo {
+			t.Fatalf("GetCursorPos gives %+v, want %+v", after, moveTo)
+		}
+		for j := 0; j < 18; j++ {
+			now = now.Add(16 * time.Millisecond)
+			if err := a.draw(now, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !a.drawn.sameSprite(gazePose(dir)) {
+			t.Errorf("system cursor %+v selected %+v, wanted direction %d", after, a.drawn, dir)
+		}
+	}
+	held := a.drawn
+	animated := false
+	for j := 0; j < 320; j++ {
+		now = now.Add(16 * time.Millisecond)
+		if err := a.draw(now, false); err != nil {
+			t.Fatal(err)
+		}
+		if !a.drawn.sameSprite(held) {
+			t.Fatalf("standing still should not stop looking at that direction: %+v", a.drawn)
+		}
+		animated = animated || a.drawn != held
+	}
+	if !animated {
+		t.Fatal("the Windows overlay did not keep animating for the fixed cursor")
+	}
+	// The actual layered Pod window must animate without any additional
+	// pointer input and must not resize or move the independent 2B window.
+	a.pod = now
+	firstTime := now.Add(1100 * time.Millisecond)
+	if err := a.draw(firstTime, false); err != nil {
+		t.Fatal(err)
+	}
+	pod := &a.companion
+	if !pod.visible || pod.hwnd == 0 || pod.hwnd == a.hwnd || pod.h < 59 {
+		t.Fatalf("a separate full-size Pod layer was not shown: %+v", pod)
+	}
+	getStyle := user32.NewProc("GetWindowLongPtrW")
+	style, _, _ := getStyle.Call(pod.hwnd, ^uintptr(19)) // GWL_EXSTYLE = -20
+	if style&0x00000020 == 0 || style&0x08000000 == 0 {
+		t.Fatal("Pod window must neither capture clicks nor activate")
+	}
+	wantPet := actual
+	var actualPod rect
+	if yes, _, _ := windowRect.Call(pod.hwnd, uintptr(unsafe.Pointer(&actualPod))); yes == 0 {
+		t.Fatal("could not read Pod position")
+	}
+	if actualPod.left < wantPet.right && actualPod.right > wantPet.left &&
+		actualPod.top < wantPet.bottom && actualPod.bottom > wantPet.top {
+		t.Fatalf("Pod overlaps 2B: %+v versus %+v", actualPod, wantPet)
+	}
+	buffer := unsafe.Slice((*byte)(pod.dib.memory), pod.w*pod.h*4)
+	before := bytes.Clone(buffer)
+	phase := podPhase(pod.lastTick)
+	if err := a.draw(firstTime.Add(432*time.Millisecond), false); err != nil {
+		t.Fatal(err)
+	}
+	if !pod.visible || podPhase(pod.lastTick) == phase || bytes.Equal(buffer, before) {
+		t.Fatal("summoned Pod failed to reach a new rendered phase while the mouse was still")
+	}
+	yes, _, _ = windowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&actual)))
+	if yes == 0 || actual != wantPet {
+		t.Fatalf("summoning Pod moved or resized 2B: %+v vs %+v", actual, wantPet)
+	}
+	now = firstTime.Add(432 * time.Millisecond)
+	a.pod = time.Time{}
+	if err := a.draw(now, false); err != nil || pod.visible {
+		t.Fatal("dismissed Pod should hide its own window")
+	}
+
+	a.changeSize(96)
+	if a.area.image.width != 96 || a.err != nil {
+		t.Fatalf("native resize failed: %v", a.err)
+	}
+	a.jump = now
+	if err := a.draw(now.Add(100*time.Millisecond), false); err != nil || a.drawn.row != 4 {
+		t.Fatalf("native jump render failed: %v, pose %+v", err, a.drawn)
+	}
+	if mainTimer := frameTimer(); mainTimer != 0 {
+		cancelTimer.Call(mainTimer)
+		closeHandle.Call(mainTimer)
+	}
+}

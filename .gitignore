@@ -1,0 +1,9 @@
+/build/
+/build-*/
+/release-*/
+*.exe
+*.zip
+__pycache__/
+*.pyc
+.DS_Store
+/2B-update-repo.txt

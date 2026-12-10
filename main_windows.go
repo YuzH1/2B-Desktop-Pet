@@ -1,0 +1,690 @@
+//go:build windows
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+var (
+	user32   = syscall.NewLazyDLL("user32.dll")
+	gdi32    = syscall.NewLazyDLL("gdi32.dll")
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+
+	registerClass    = user32.NewProc("RegisterClassExW")
+	unregisterClass  = user32.NewProc("UnregisterClassW")
+	createWindow     = user32.NewProc("CreateWindowExW")
+	findWindow       = user32.NewProc("FindWindowW")
+	defWindow        = user32.NewProc("DefWindowProcW")
+	destroyWindow    = user32.NewProc("DestroyWindow")
+	updateLayer      = user32.NewProc("UpdateLayeredWindow")
+	showWindow       = user32.NewProc("ShowWindow")
+	messageBox       = user32.NewProc("MessageBoxW")
+	loadCursor       = user32.NewProc("LoadCursorW")
+	getCursor        = user32.NewProc("GetCursorPos")
+	getCapture       = user32.NewProc("GetCapture")
+	setCapture       = user32.NewProc("SetCapture")
+	releaseCapture   = user32.NewProc("ReleaseCapture")
+	peekMessage      = user32.NewProc("PeekMessageW")
+	translateMsg     = user32.NewProc("TranslateMessage")
+	dispatchMsg      = user32.NewProc("DispatchMessageW")
+	postQuit         = user32.NewProc("PostQuitMessage")
+	postMessage      = user32.NewProc("PostMessageW")
+	waitInput        = user32.NewProc("MsgWaitForMultipleObjectsEx")
+	setWindowTimer   = user32.NewProc("SetTimer")
+	killWindowTimer  = user32.NewProc("KillTimer")
+	monitorFromPoint = user32.NewProc("MonitorFromPoint")
+	monitorInfo      = user32.NewProc("GetMonitorInfoW")
+	systemMetrics    = user32.NewProc("GetSystemMetrics")
+	setProcessDPI    = user32.NewProc("SetProcessDpiAwarenessContext")
+	createPop        = user32.NewProc("CreatePopupMenu")
+	appendMenu       = user32.NewProc("AppendMenuW")
+	trackMenu        = user32.NewProc("TrackPopupMenuEx")
+	destroyMenu      = user32.NewProc("DestroyMenu")
+	foreground       = user32.NewProc("SetForegroundWindow")
+
+	getInstance  = kernel32.NewProc("GetModuleHandleW")
+	createTimer  = kernel32.NewProc("CreateWaitableTimerExW")
+	setTimer     = kernel32.NewProc("SetWaitableTimer")
+	cancelTimer  = kernel32.NewProc("CancelWaitableTimer")
+	closeHandle  = kernel32.NewProc("CloseHandle")
+	createDC     = gdi32.NewProc("CreateCompatibleDC")
+	deleteDC     = gdi32.NewProc("DeleteDC")
+	createDIB    = gdi32.NewProc("CreateDIBSection")
+	selectObject = gdi32.NewProc("SelectObject")
+	deleteObject = gdi32.NewProc("DeleteObject")
+)
+
+const (
+	wmNull     = 0x0000
+	wmDestroy  = 0x0002
+	wmClose    = 0x0010
+	wmQuit     = 0x0012
+	wmErase    = 0x0014
+	wmMouseAct = 0x0021
+	wmCancel   = 0x001F
+	wmDisplay  = 0x007E
+	wmTimer    = 0x0113
+	wmMove     = 0x0200
+	wmDown     = 0x0201
+	wmUp       = 0x0202
+	wmDouble   = 0x0203
+	wmRightUp  = 0x0205
+	wmCapture  = 0x0215
+)
+
+var className = wide("TwoBDesktopPetWindow")
+var windowTitle = wide("2B Desktop Pet")
+var currentApp *desktopApp
+var windowCallback = syscall.NewCallback(windowProc)
+
+func wide(s string) *uint16 {
+	p, err := syscall.UTF16PtrFromString(s)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+type point struct{ x, y int32 }
+type rect struct{ left, top, right, bottom int32 }
+type size struct{ w, h int32 }
+
+type winClass struct {
+	bytes, style uint32
+	callback     uintptr
+	classExtra   int32
+	windowExtra  int32
+	instance     uintptr
+	icon         uintptr
+	cursor       uintptr
+	background   uintptr
+	menu         *uint16
+	name         *uint16
+	smallIcon    uintptr
+}
+
+type winMessage struct {
+	hwnd           uintptr
+	message        uint32
+	wparam, lparam uintptr
+	time           uint32
+	cursor         point
+	private        uint32
+}
+
+type monitorData struct {
+	bytes       uint32
+	frame, work rect
+	flags       uint32
+}
+
+type dibInfo struct {
+	bytes        uint32
+	w, h         int32
+	planes, bits uint16
+	compression  uint32
+	imageBytes   uint32
+	x, y         int32
+	colors       uint32
+	important    uint32
+	paletteColor uint32
+}
+
+type blendFunction struct {
+	operation, flags, alpha, alphaFormat byte
+}
+
+type surface struct {
+	dc, bmp, old uintptr
+	memory       unsafe.Pointer
+	image        *bank
+}
+
+func newSurface(width int) (*surface, error) {
+	b, err := newBank(width)
+	if err != nil {
+		return nil, err
+	}
+	s, err := newLayerSurface(b.width, b.height)
+	if err != nil {
+		return nil, err
+	}
+	s.image = b
+	return s, nil
+}
+
+func newLayerSurface(width, height int) (*surface, error) {
+	s := &surface{}
+	var err error
+	s.dc, _, err = createDC.Call(0)
+	if s.dc == 0 {
+		return nil, fmt.Errorf("create drawing surface: %w", err)
+	}
+	info := dibInfo{bytes: 40, w: int32(width), h: -int32(height), planes: 1, bits: 32}
+	s.bmp, _, err = createDIB.Call(s.dc, uintptr(unsafe.Pointer(&info)), 0, uintptr(unsafe.Pointer(&s.memory)), 0, 0)
+	if s.bmp == 0 || s.memory == nil {
+		s.close()
+		return nil, fmt.Errorf("create bitmap: %w", err)
+	}
+	s.old, _, err = selectObject.Call(s.dc, s.bmp)
+	if s.old == 0 || s.old == ^uintptr(0) {
+		s.old = 0
+		s.close()
+		return nil, fmt.Errorf("select bitmap: %w", err)
+	}
+	return s, nil
+}
+
+func (s *surface) close() {
+	if s.old != 0 {
+		selectObject.Call(s.dc, s.old)
+	}
+	if s.bmp != 0 {
+		deleteObject.Call(s.bmp)
+	}
+	if s.dc != 0 {
+		deleteDC.Call(s.dc)
+	}
+	s.dc, s.bmp, s.old, s.memory = 0, 0, 0, nil
+}
+
+func pointer() (point, bool) {
+	var p point
+	ok, _, _ := getCursor.Call(uintptr(unsafe.Pointer(&p)))
+	return p, ok != 0
+}
+
+func workArea(p point) rect {
+	xy := uintptr(uint64(uint32(p.x)) | uint64(uint32(p.y))<<32)
+	h, _, _ := monitorFromPoint.Call(xy, 2)
+	var m monitorData
+	m.bytes = uint32(unsafe.Sizeof(m))
+	ok, _, _ := monitorInfo.Call(h, uintptr(unsafe.Pointer(&m)))
+	if ok != 0 {
+		return m.work
+	}
+	w, _, _ := systemMetrics.Call(0)
+	hh, _, _ := systemMetrics.Call(1)
+	if w == 0 || hh == 0 {
+		return rect{0, 0, 1024, 768}
+	}
+	return rect{0, 0, int32(w), int32(hh)}
+}
+
+type desktopApp struct {
+	updater              updateControls
+	hwnd, instance       uintptr
+	area                 *surface
+	where                point
+	painting             bool
+	anim                 animator
+	follow               followMode
+	press                leftPress
+	grab                 point
+	mouseLast            point
+	runRow               int
+	start, last          time.Time
+	jump, tap, run, move time.Time
+	companion            podWindow
+	pod                  time.Time
+	drawn                pose
+	drawnAt              point
+	hasDrawn             bool
+	exited               bool
+	err                  error
+}
+
+func (a *desktopApp) center() point {
+	w, h := a.area.image.width, a.area.image.height
+	return point{a.where.x + int32(w/2), a.where.y + int32(h*42/100)}
+}
+
+func (a *desktopApp) dock(p point) {
+	r := workArea(p)
+	a.where = point{r.right - int32(a.area.image.width) - 23, r.bottom - int32(a.area.image.height) - 23}
+	a.clampToWorkArea()
+}
+
+func clamp32(v, low, high int32) int32 {
+	return max(low, min(v, max(low, high)))
+}
+
+func (a *desktopApp) clampToWorkArea() {
+	r := workArea(a.center())
+	a.where.x = clamp32(a.where.x, r.left, r.right-int32(a.area.image.width))
+	a.where.y = clamp32(a.where.y, r.top, r.bottom-int32(a.area.image.height))
+}
+
+func (a *desktopApp) draw(now time.Time, force bool) error {
+	if a.painting || a.exited || a.hwnd == 0 || a.area == nil {
+		return nil
+	}
+	a.painting = true
+	defer func() { a.painting = false }()
+	p, ok := pointer()
+	c := a.center()
+	row := 0
+	if a.press.dragged && now.Sub(a.move) <= 145*time.Millisecond {
+		row = a.runRow
+	}
+	dx, dy := float64(p.x)-float64(c.x), float64(p.y)-float64(c.y)
+	width := float64(a.area.image.width)
+	onHead := dx >= -.29*width && dx <= .29*width && dy >= -.37*width && dy <= -.085*width
+	next := a.anim.step(motionInput{
+		mouseOK: ok, follow: a.follow != followOff, nearOnly: a.follow == followNearby,
+		holding: a.press.active, onHead: onHead,
+		dx: dx, dy: dy, size: width, started: a.start, now: now, last: a.last,
+		jumpAt: a.jump, runAt: a.run, tapAt: a.tap, podAt: a.pod, runRow: row,
+	})
+	a.last = now
+	a.drawPodWindow(c, next.pod)
+	next.pod = 0 // Pod ticks must never invalidate the 2B-only render cache.
+	if !force && a.hasDrawn && a.drawn == next && a.drawnAt == a.where {
+		return nil
+	}
+	w, h := a.area.image.width, a.area.image.height
+	a.area.image.paint(unsafe.Slice((*byte)(a.area.memory), w*h*4), next)
+	dim := size{int32(w), int32(h)}
+	origin := point{}
+	alpha := blendFunction{0, 0, 255, 1}
+	yes, _, err := updateLayer.Call(a.hwnd, 0, uintptr(unsafe.Pointer(&a.where)), uintptr(unsafe.Pointer(&dim)), a.area.dc, uintptr(unsafe.Pointer(&origin)), 0, uintptr(unsafe.Pointer(&alpha)), 2)
+	if yes == 0 {
+		return fmt.Errorf("draw 2B: %w", err)
+	}
+	a.drawn, a.drawnAt, a.hasDrawn = next, a.where, true
+	return nil
+}
+
+func (a *desktopApp) tick(now time.Time) {
+	if err := a.draw(now, false); err != nil {
+		a.err = err
+		destroyWindow.Call(a.hwnd)
+	}
+}
+
+func (a *desktopApp) changeSize(w int) {
+	if a.area.image.width == w {
+		return
+	}
+	next, err := newSurface(w)
+	if err != nil {
+		messageBox.Call(a.hwnd, uintptr(unsafe.Pointer(wide("暂时无法改变尺寸。"))), uintptr(unsafe.Pointer(windowTitle)), 0x30)
+		return
+	}
+	old := a.area
+	a.where.x += int32(old.image.width-next.image.width) / 2
+	a.where.y += int32(old.image.height-next.image.height) / 2
+	a.area = next
+	a.clampToWorkArea()
+	old.close()
+	a.hasDrawn = false
+	a.tick(time.Now())
+}
+
+func (a *desktopApp) menu() {
+	p, ok := pointer()
+	if !ok {
+		return
+	}
+	m, _, _ := createPop.Call()
+	if m == 0 {
+		return
+	}
+	defer destroyMenu.Call(m)
+	append := func(flags, id uintptr, label string) {
+		var name *uint16
+		if label != "" {
+			name = wide(label)
+		}
+		appendMenu.Call(m, flags, id, uintptr(unsafe.Pointer(name)))
+	}
+	checked := func(ok bool) uintptr {
+		if ok {
+			return 8
+		}
+		return 0
+	}
+	append(checked(a.follow == followNearby), 1, "靠近才看")
+	append(checked(a.follow == followEverywhere), 8, "一直跟随")
+	append(checked(a.follow == followOff), 9, "不跟随")
+	append(0x800, 0, "")
+	append(0, 10, "挥挥手")
+	append(0, 2, "跳一下")
+	if recently(a.pod, time.Now(), podTime) {
+		append(0, 11, "收回 Pod")
+	} else {
+		append(0, 12, "召唤 Pod")
+	}
+	append(0x800, 0, "")
+	append(checked(a.area.image.width == 96), 3, "小号")
+	append(checked(a.area.image.width == 144), 4, "中号")
+	append(checked(a.area.image.width == 216), 5, "大号")
+	append(0, 6, "回到右下角")
+	append(0x800, 0, "")
+	append(0, 15, "检查更新（"+appVersion+"）")
+	append(0, 7, "退出 2B")
+	// A deliberate right click may focus this standard system menu. Normal
+	// painting, movement, and window startup never activate the desktop pet.
+	foreground.Call(a.hwnd)
+	cmd, _, _ := trackMenu.Call(m, 0x102, uintptr(p.x), uintptr(p.y), a.hwnd, 0)
+	postMessage.Call(a.hwnd, wmNull, 0, 0)
+	switch cmd {
+	case 15:
+		a.checkUpdates()
+	case 1:
+		a.follow = followNearby
+	case 8:
+		a.follow = followEverywhere
+	case 9:
+		a.follow = followOff
+	case 11:
+		a.pod = time.Time{}
+	case 12:
+		a.pod = time.Now()
+	case 10:
+		a.anim.pat.started = time.Time{}
+		a.tap = time.Time{}
+		a.anim.greet.wave = time.Now()
+		a.anim.greet.waved = true
+	case 2:
+		a.startHop()
+	case 3:
+		a.changeSize(96)
+	case 4:
+		a.changeSize(144)
+	case 5:
+		a.changeSize(216)
+	case 6:
+		a.dock(p)
+		a.tick(time.Now())
+	case 7:
+		destroyWindow.Call(a.hwnd)
+	}
+}
+
+func (a *desktopApp) startHop() {
+	a.tap = time.Time{}
+	a.jump = time.Now()
+	a.tick(a.jump)
+}
+
+func (a *desktopApp) dragThreshold() int32 {
+	return max(3, int32(a.area.image.width/38))
+}
+
+func windowProc(hwnd, msg, wparam, lparam uintptr) uintptr {
+	a := currentApp
+	if a == nil {
+		r, _, _ := defWindow.Call(hwnd, msg, wparam, lparam)
+		return r
+	}
+	switch msg {
+	case wmClose:
+		destroyWindow.Call(hwnd)
+		return 0
+	case wmDestroy:
+		a.exited = true
+		postQuit.Call(0)
+		return 0
+	case wmErase:
+		return 1
+	case wmMouseAct:
+		return 3 // MA_NOACTIVATE: deliver the click without stealing focus.
+	case wmUpdateResult:
+		a.updateResult()
+		return 0
+	case wmDisplay:
+		if a.area != nil {
+			a.clampToWorkArea()
+			a.tick(time.Now())
+		}
+		return 0
+	case wmTimer:
+		a.tick(time.Now())
+		return 0
+	case wmDown:
+		if p, ok := pointer(); ok {
+			a.grab = point{p.x - a.where.x, p.y - a.where.y}
+			a.mouseLast = p
+			a.press.begin(p.x, p.y)
+			a.runRow = 0
+			setCapture.Call(hwnd)
+		}
+		return 0
+	case wmMove:
+		if a.press.active {
+			if p, ok := pointer(); ok && a.press.move(p.x, p.y, a.dragThreshold()) {
+				a.tap = time.Time{}
+				before := a.mouseLast
+				a.mouseLast = p
+				a.where = point{p.x - a.grab.x, p.y - a.grab.y}
+				row := 0
+				switch {
+				case p.x > before.x:
+					row = 1
+				case p.x < before.x:
+					row = 2
+				}
+				if row != 0 {
+					if row != a.runRow || time.Since(a.move) > 145*time.Millisecond {
+						a.run = time.Now()
+					}
+					a.runRow, a.move = row, time.Now()
+				}
+				a.tick(time.Now())
+			}
+		}
+		return 0
+	case wmUp, wmCancel:
+		if a.press.active {
+			p, ok := pointer()
+			if a.press.release(p.x, p.y, a.dragThreshold(), msg == wmUp && ok) {
+				a.tap = time.Now()
+			}
+			if h, _, _ := getCapture.Call(); h == hwnd {
+				releaseCapture.Call()
+			}
+			a.clampToWorkArea()
+			a.tick(time.Now())
+		}
+		return 0
+	case wmCapture:
+		a.press = leftPress{}
+		return 0
+	case wmDouble:
+		a.press = leftPress{}
+		a.startHop()
+		return 0
+	case wmRightUp:
+		a.menu()
+		return 0
+	}
+	r, _, _ := defWindow.Call(hwnd, msg, wparam, lparam)
+	return r
+}
+
+func startDesktop() (*desktopApp, error) {
+	const exTool = 0x00000080
+	const exTop = 0x00000008
+	const exLayered = 0x00080000
+	const exNoActivate = 0x08000000
+	if setProcessDPI.Find() == nil {
+		setProcessDPI.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.
+	}
+	s, err := newSurface(144)
+	if err != nil {
+		return nil, err
+	}
+	a := &desktopApp{area: s, start: time.Now(), follow: followNearby}
+	p, _ := pointer()
+	a.dock(p)
+	a.instance, _, _ = getInstance.Call(0)
+	cursor, _, _ := loadCursor.Call(0, 32649) // IDC_HAND.
+	cl := winClass{style: 8, callback: windowCallback, instance: a.instance, cursor: cursor, name: className}
+	cl.bytes = uint32(unsafe.Sizeof(cl))
+	id, _, err := registerClass.Call(uintptr(unsafe.Pointer(&cl)))
+	if id == 0 {
+		s.close()
+		return nil, fmt.Errorf("register 2B window: %w", err)
+	}
+
+	currentApp = a
+	h, _, err := createWindow.Call(
+		exTool|exTop|exLayered|exNoActivate, uintptr(unsafe.Pointer(className)),
+		uintptr(unsafe.Pointer(windowTitle)), 0x80000000, uintptr(a.where.x), uintptr(a.where.y),
+		uintptr(s.image.width), uintptr(s.image.height), 0, 0, a.instance, 0,
+	)
+	if h == 0 {
+		a.close()
+		return nil, fmt.Errorf("open 2B window: %w", err)
+	}
+	a.hwnd = h
+	if err := a.draw(time.Now(), true); err != nil {
+		a.close()
+		return nil, err
+	}
+	showWindow.Call(h, 4) // SW_SHOWNOACTIVATE.
+	return a, nil
+}
+
+func (a *desktopApp) close() {
+	a.companion.close()
+	if !a.exited && a.hwnd != 0 {
+		destroyWindow.Call(a.hwnd)
+	}
+	currentApp = nil
+	unregisterClass.Call(uintptr(unsafe.Pointer(className)), a.instance)
+	if a.area != nil {
+		a.area.close()
+	}
+}
+
+func frameTimer() uintptr {
+	if createTimer.Find() != nil {
+		return 0
+	}
+	h, _, _ := createTimer.Call(0, 0, 2, 0x00100002) // high resolution | SYNCHRONIZE + TIMER_MODIFY_STATE.
+	if h == 0 {
+		return 0
+	}
+	first := int64(-10000)
+	ok, _, _ := setTimer.Call(h, uintptr(unsafe.Pointer(&first)), 16, 0, 0, 0)
+	if ok == 0 {
+		closeHandle.Call(h)
+		return 0
+	}
+	return h
+}
+
+func (a *desktopApp) loop() error {
+	timer := frameTimer()
+	var n uintptr
+	var handles *uintptr
+	if timer != 0 {
+		n, handles = 1, &timer
+		defer closeHandle.Call(timer)
+		defer cancelTimer.Call(timer)
+	} else {
+		yes, _, err := setWindowTimer.Call(a.hwnd, 1, 16, 0)
+		if yes == 0 {
+			return fmt.Errorf("start animation timer: %w", err)
+		}
+		defer killWindowTimer.Call(a.hwnd, 1)
+	}
+
+	for !a.exited {
+		r, _, err := waitInput.Call(n, uintptr(unsafe.Pointer(handles)), 0xFFFFFFFF, 0x04FF, 4)
+		if r == 0xFFFFFFFF {
+			return fmt.Errorf("wait for desktop events: %w", err)
+		}
+		if n == 1 && r == 0 {
+			a.tick(time.Now())
+		}
+		for !a.exited {
+			var msg winMessage
+			ok, _, _ := peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1)
+			if ok == 0 {
+				break
+			}
+			if msg.message == wmQuit {
+				a.exited = true
+				break
+			}
+			translateMsg.Call(uintptr(unsafe.Pointer(&msg)))
+			dispatchMsg.Call(uintptr(unsafe.Pointer(&msg)))
+		}
+	}
+	return a.err
+}
+
+func runDesktop() error {
+	h, alreadyOpen, err := acquireSingleInstance(instanceMutex)
+	if err != nil {
+		return err
+	}
+	if alreadyOpen {
+		// A second click should neither create another pet nor steal focus.
+		return nil
+	}
+	releaseInstance := func() {
+		if h != 0 {
+			closeHandle.Call(h)
+			h = 0
+		}
+	}
+	defer releaseInstance()
+
+	// v1.0 and v1.1 predate the mutex. Refuse to draw over a legacy
+	// standalone window if it is already running on the current desktop.
+	// The ChatGPT pet uses a different window class.
+	legacy, _, _ := findWindow.Call(uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(windowTitle)))
+	if legacy != 0 {
+		warn("旧版 2B 桌宠还在运行。请右键旧版，选择「退出 2B」，再打开新版。", 0x30)
+		return nil
+	}
+	// Opening the original portable file after a confirmed update still
+	// uses the validated newer version. No old EXE needs to be overwritten.
+	if _, root, _ := localUpdateChannel(); root != "" {
+		if installed := managedUpdate(root, appVersion, runtime.GOARCH); installed != "" {
+			releaseInstance()
+			if err := launchUpdated(installed); err != nil {
+				os.Remove(filepath.Join(root, updateState))
+				return fmt.Errorf("%w 请重新打开原程序。", err)
+			}
+			return nil
+		}
+	}
+	a, err := startDesktop()
+	if err != nil {
+		return err
+	}
+	err = a.loop()
+	a.close()
+	if err == nil && a.updater.restart != "" {
+		releaseInstance()
+		if err = launchUpdated(a.updater.restart); err != nil {
+			os.Remove(filepath.Join(a.updater.root, updateState))
+			return fmt.Errorf("%w 原程序未被替换，可重新打开。", err)
+		}
+	}
+	return err
+}
+
+func warn(message string, style uintptr) {
+	messageBox.Call(0, uintptr(unsafe.Pointer(wide(message))), uintptr(unsafe.Pointer(windowTitle)), style)
+}
+
+func main() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := runDesktop(); err != nil {
+		warn("无法开启 2B 桌宠。\n\n"+err.Error(), 0x10)
+	}
+}

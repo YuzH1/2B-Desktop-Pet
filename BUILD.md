@@ -31,6 +31,13 @@ The original fan-art Pod 042 raster is embedded from `assets/pod042.png`. Its sh
 
 ## GitHub release channel
 
-Build with `-ldflags "-s -w -H=windowsgui -X main.appVersion=v1.8.0 -X main.releaseRepo=YuzH1/2B-Desktop-Pet"`. Use the same version in the release tag. Upload both raw GUI executables as release assets with the exact names `2B-Desktop-Pet-x64.exe` and `2B-Desktop-Pet-ARM64.exe`. The ZIP is optional for manual install and is not consumed by the updater. Use a regular public, stable release, not a draft or prerelease. The updater requires the GitHub-reported SHA-256. Keep the source archive separate; never add it to a binary-only public repository.
+Build with `-ldflags "-s -w -H=windowsgui -X main.appVersion=v1.9.0 -X main.releaseRepo=YuzH1/2B-Desktop-Pet"`. Use the same version in the release tag. Upload both raw GUI executables as release assets with the exact names `2B-Desktop-Pet-x64.exe` and `2B-Desktop-Pet-ARM64.exe`. The ZIP is optional for manual install and is not consumed by the updater. Use a regular public, stable release, not a draft or prerelease. The updater requires the GitHub-reported SHA-256. Keep the source archive separate; never add it to a binary-only public repository.
 
 The updater is manual, anonymous HTTPS, and shows the exact GitHub location before it downloads an executable. The old portable EXE remains untouched; each confirmed version gets its own per-user directory. The app verifies the digest and PE architecture. It does not disable or bypass Windows protection. Tests use a deterministic mock GitHub transport; a real connected release and a Windows desktop are needed to verify the complete live path.
+
+
+## Windows update QA
+
+The settings file uses the current Windows user's application-data directory, not the EXE folder, so verified upgrades preserve preferences. The v1.8.0 release did not save settings; v1.9.0 cannot import preferences that did not exist.
+
+The `Windows desktop and update checks` workflow runs the native Win32 tests and downloads the original v1.8.0 x64 build using its pinned SHA-256. It uses the actual Windows launcher and a staged, verified candidate to check old-EXE fallback, restart into the new GUI, saved location/size, and preventing duplicate instances. The release server is simulated for the pre-publish candidate; the live GitHub release assets are checked separately after publishing. Neither test changes a user's desktop, uses an admin account, nor unblocks the EXE.

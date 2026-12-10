@@ -1,0 +1,54 @@
+name: Windows desktop and update checks
+
+on:
+  push:
+    branches:
+      - main
+      - 'release/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Unit tests and Win32 single-instance test
+        shell: pwsh
+        run: go test -buildvcs=false -count=1 -v ./...
+      - name: Build candidate and retrieve the original x64 release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP '2B desktop update test'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $old = Join-Path $dir '2B-v1.8.0.exe'
+          $new = Join-Path $dir '2B-v1.9.0.exe'
+          Invoke-WebRequest -Uri 'https://github.com/YuzH1/2B-Desktop-Pet/releases/download/v1.8.0/2B-Desktop-Pet-x64.exe' -OutFile $old
+          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ine '5a78a9b3f1eeb01d0a3d7c05cff1924cf91c526dc59709c3928a3f126560bdcb') {
+            throw 'The published baseline does not match its expected SHA-256.'
+          }
+          go build -buildvcs=false -trimpath -ldflags '-s -w -H=windowsgui -X main.appVersion=v1.9.0 -X main.releaseRepo=yuzh1/2b-desktop-pet' -o $new .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "TWO_B_OLD_EXE=$old" >> $env:GITHUB_ENV
+          "TWO_B_NEW_EXE=$new" >> $env:GITHUB_ENV
+      - name: Native overlay and old-to-new restart on the Windows VM
+        shell: pwsh
+        run: |
+          $isolated = Join-Path $env:RUNNER_TEMP '2B overlay preferences'
+          New-Item -ItemType Directory -Path $isolated | Out-Null
+          $env:LOCALAPPDATA = $isolated
+          $env:TWO_B_ISOLATED_WINDOWS_SMOKE = '1'
+          go test -buildvcs=false -count=1 -v -timeout=2m -run '^(TestNativeWindowsOverlay|TestWindowsUpdateHandoff)$' .

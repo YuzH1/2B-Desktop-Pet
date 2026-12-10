@@ -220,6 +220,9 @@ func workArea(p point) rect {
 
 type desktopApp struct {
 	updater              updateControls
+	preferencesPath      string
+	lastPreferences      desktopPreferences
+	preferencesReady     bool
 	hwnd, instance       uintptr
 	area                 *surface
 	where                point
@@ -252,14 +255,10 @@ func (a *desktopApp) dock(p point) {
 	a.clampToWorkArea()
 }
 
-func clamp32(v, low, high int32) int32 {
-	return max(low, min(v, max(low, high)))
-}
-
 func (a *desktopApp) clampToWorkArea() {
-	r := workArea(a.center())
-	a.where.x = clamp32(a.where.x, r.left, r.right-int32(a.area.image.width))
-	a.where.y = clamp32(a.where.y, r.top, r.bottom-int32(a.area.image.height))
+	w, h := int32(a.area.image.width), int32(a.area.image.height)
+	r := workArea(point{a.where.x + w/2, a.where.y + h/2})
+	a.where = point(clampPreferencePosition(preferencePoint(a.where), preferenceWorkArea(r), w, h))
 }
 
 func (a *desktopApp) draw(now time.Time, force bool) error {
@@ -326,6 +325,7 @@ func (a *desktopApp) changeSize(w int) {
 	old.close()
 	a.hasDrawn = false
 	a.tick(time.Now())
+	a.savePreferences()
 }
 
 func (a *desktopApp) menu() {
@@ -379,11 +379,11 @@ func (a *desktopApp) menu() {
 	case 15:
 		a.checkUpdates()
 	case 1:
-		a.follow = followNearby
+		a.changeFollow(followNearby)
 	case 8:
-		a.follow = followEverywhere
+		a.changeFollow(followEverywhere)
 	case 9:
-		a.follow = followOff
+		a.changeFollow(followOff)
 	case 11:
 		a.pod = time.Time{}
 	case 12:
@@ -404,6 +404,7 @@ func (a *desktopApp) menu() {
 	case 6:
 		a.dock(p)
 		a.tick(time.Now())
+		a.savePreferences()
 	case 7:
 		destroyWindow.Call(a.hwnd)
 	}
@@ -440,10 +441,14 @@ func windowProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	case wmUpdateResult:
 		a.updateResult()
 		return 0
-	case wmDisplay:
+	case wmDisplay, wmSettingChange:
 		if a.area != nil {
+			previous := a.where
 			a.clampToWorkArea()
 			a.tick(time.Now())
+			if a.where != previous {
+				a.savePreferences()
+			}
 		}
 		return 0
 	case wmTimer:
@@ -484,6 +489,7 @@ func windowProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmUp, wmCancel:
 		if a.press.active {
+			dragged := a.press.dragged
 			p, ok := pointer()
 			if a.press.release(p.x, p.y, a.dragThreshold(), msg == wmUp && ok) {
 				a.tap = time.Now()
@@ -493,10 +499,19 @@ func windowProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 			}
 			a.clampToWorkArea()
 			a.tick(time.Now())
+			if dragged {
+				a.savePreferences()
+			}
 		}
 		return 0
 	case wmCapture:
+		dragged := a.press.dragged
 		a.press = leftPress{}
+		if dragged {
+			a.clampToWorkArea()
+			a.tick(time.Now())
+			a.savePreferences()
+		}
 		return 0
 	case wmDouble:
 		a.press = leftPress{}
@@ -518,13 +533,26 @@ func startDesktop() (*desktopApp, error) {
 	if setProcessDPI.Find() == nil {
 		setProcessDPI.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.
 	}
-	s, err := newSurface(144)
+	prefsPath := desktopPreferencesPath()
+	prefs, restored := readDesktopPreferences(prefsPath)
+	width := defaultDesktopWidth
+	if restored {
+		width = prefs.Width
+	}
+	s, err := newSurface(width)
 	if err != nil {
 		return nil, err
 	}
-	a := &desktopApp{area: s, start: time.Now(), follow: followNearby}
-	p, _ := pointer()
-	a.dock(p)
+	a := &desktopApp{area: s, start: time.Now(), follow: followNearby, preferencesPath: prefsPath}
+	if restored {
+		a.lastPreferences = prefs
+		a.follow = prefs.Follow
+		a.where = point{prefs.X, prefs.Y}
+		a.clampToWorkArea()
+	} else {
+		p, _ := pointer()
+		a.dock(p)
+	}
 	a.instance, _, _ = getInstance.Call(0)
 	cursor, _, _ := loadCursor.Call(0, 32649) // IDC_HAND.
 	cl := winClass{style: 8, callback: windowCallback, instance: a.instance, cursor: cursor, name: className}
@@ -551,10 +579,18 @@ func startDesktop() (*desktopApp, error) {
 		return nil, err
 	}
 	showWindow.Call(h, 4) // SW_SHOWNOACTIVATE.
+	a.preferencesReady = true
+	if restored {
+		a.savePreferences() // Persists relocation if a monitor disappeared while closed.
+	}
 	return a, nil
 }
 
 func (a *desktopApp) close() {
+	if a.area != nil && a.preferencesReady {
+		a.clampToWorkArea()
+		a.savePreferences()
+	}
 	a.companion.close()
 	if !a.exited && a.hwnd != 0 {
 		destroyWindow.Call(a.hwnd)

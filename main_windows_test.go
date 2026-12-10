@@ -96,6 +96,39 @@ func TestNativeWindowsOverlay(t *testing.T) {
 	if !animated {
 		t.Fatal("the Windows overlay did not keep animating for the fixed cursor")
 	}
+	// Exercise the real pointer, render buffer, and transparent window
+	// using a simulated clock so the hosted display needn't wait 12 s.
+	nearX, farX := c.x+72, work.right-2
+	if c.x-work.left > farX-c.x {
+		farX = work.left + 1
+	}
+	if math.Abs(float64(farX-c.x)) >= float64(a.area.image.width)*1.6 {
+		pointFrames := func(x int32, count int) {
+			t.Helper()
+			for j := 0; j < count; j++ {
+				// Reassert the cursor on the isolated VM in case its display
+				// switched during startup, then read it through draw().
+				moved, _, _ := setPos.Call(uintptr(x), uintptr(c.y))
+				if moved == 0 {
+					t.Fatal("the native cursor could not be positioned for a nap")
+				}
+				now = now.Add(16 * time.Millisecond)
+				if err := a.draw(now, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		pointFrames(farX, 840)
+		if a.anim.doze.depth != 1 || a.drawn.row != 0 || a.drawn.breathQ > lifeOffset(-12) || a.drawn.reaction.kind != noReaction {
+			t.Fatalf("the native overlay did not show the quiet nap: %+v", a.drawn)
+		}
+		pointFrames(nearX, 20)
+		if a.anim.doze.depth != 0 || !a.drawn.sameSprite(gazePose(8)) {
+			t.Fatalf("re-approaching the desktop pet did not wake it: %+v", a.drawn)
+		}
+	} else {
+		t.Log("isolated display had no room outside the nap radius; the portable motion tests still cover it")
+	}
 	// The actual layered Pod window must animate without any additional
 	// pointer input and must not resize or move the independent 2B window.
 	a.pod = now

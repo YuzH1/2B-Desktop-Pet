@@ -4,6 +4,8 @@ Standalone Windows 10/11 desktop companion. The small-hop 2B sprite atlas and 16
 
 ## Build and verify
 
+In nearby and no-follow modes, 12 seconds of known cursor distance starts a quiet nap. The wake radius is smaller than the distance that starts the timer, and direct interactions still have priority. The renderer holds one premultiplied sprite, lowers only its upper body, and preserves stationary feet and the existing complete-surface overwrite. Always Follow opts out. Automated tests cover the timing, approach, interrupted distance, stationary breathing, interaction priorities and transparent redraw at all three sizes.
+
 Install Go 1.22 or later. The program uses only its standard library.
 
 In PowerShell, from the source folder:
@@ -31,7 +33,7 @@ The original fan-art Pod 042 raster is embedded from `assets/pod042.png`. Its sh
 
 ## GitHub release channel
 
-Build with `-ldflags "-s -w -H=windowsgui -X main.appVersion=v1.9.1 -X main.releaseRepo=YuzH1/2B-Desktop-Pet"`. Use the same version in the release tag. Upload both raw GUI executables as release assets with the exact names `2B-Desktop-Pet-x64.exe` and `2B-Desktop-Pet-ARM64.exe`. The ZIP is optional for manual install and is not consumed by the updater. Use a regular public, stable release, not a draft or prerelease. The updater requires a SHA-256 and size for the matching architecture. Since v1.9.1 it first reads the static feed described below; the old GitHub Release API is used only when the feed asset returns 404, for legacy release channels. Keep the source archive separate; never add it to a binary-only public repository.
+Build with `-ldflags "-s -w -H=windowsgui -X main.appVersion=v1.9.2 -X main.releaseRepo=YuzH1/2B-Desktop-Pet"`. Use the same version in the release tag. Upload both raw GUI executables as release assets with the exact names `2B-Desktop-Pet-x64.exe` and `2B-Desktop-Pet-ARM64.exe`. The ZIP is optional for manual install and is not consumed by the updater. Use a regular public, stable release, not a draft or prerelease. The updater requires a SHA-256 and size for the matching architecture. Since v1.9.1 it first reads the static feed described below; the old GitHub Release API is used only when the feed asset returns 404, for legacy release channels. Keep the source archive separate; never add it to a binary-only public repository.
 
 The updater is manual, anonymous HTTPS, and shows the exact GitHub location before it downloads an executable. The old portable EXE remains untouched; each confirmed version gets its own per-user directory. The app verifies the digest and PE architecture. It does not disable or bypass Windows protection. Tests use a deterministic mock GitHub transport; a real connected release and a Windows desktop are needed to verify the complete live path.
 
@@ -40,13 +42,13 @@ The updater is manual, anonymous HTTPS, and shows the exact GitHub location befo
 
 The settings file uses the current Windows user's application-data directory, not the EXE folder, so verified upgrades preserve preferences. The v1.8.0 release did not save settings; v1.9.0 cannot import preferences that did not exist.
 
-The `Windows desktop and update checks` workflow runs the native Win32 tests and downloads the published v1.9.0 x64 build using its pinned SHA-256. It uses the actual Windows launcher and a staged, verified candidate to check old-EXE fallback, restart into the new GUI, saved location/size, and preventing duplicate instances. The static feed and candidate download are simulated without any GitHub REST request; the live GitHub release assets are checked separately after publishing. Neither test changes a user's desktop, uses an admin account, nor unblocks the EXE.
+The `Windows desktop and update checks` workflow runs the native Win32 tests and downloads the published v1.9.1 x64 build using its pinned SHA-256. It uses the actual Windows launcher and a staged, verified candidate to check old-EXE fallback, restart into the new GUI, saved location/size, and preventing duplicate instances. The static feed and candidate download are simulated without any GitHub REST request; the live GitHub release assets are checked separately after publishing. Neither test changes a user's desktop, uses an admin account, nor unblocks the EXE.
 
 
 ### Required static update file
 
 After building the two release EXEs, generate the small feed with Python 3:
 ```bash
-python tools/make_update_feed.py --tag v1.9.1 --assets build --out release/2B-Update.json
+python tools/make_update_feed.py --tag v1.9.2 --assets build --out release/2B-Update.json
 ```
 Upload `2B-Update.json` alongside the two exact EXEs **to the same release before publishing it as Latest**. The client fetches `/releases/latest/download/2B-Update.json` and derives the executable URL from the fixed repository, validated tag, and selected architecture. The feed does not accept external URLs, credentials, or prerelease tags. File size, SHA-256 and Windows architecture checks remain required; the hashes protect integrity relative to the trusted GitHub release, not independent publisher signing. Legacy clients v1.8 and v1.9 still require the REST API until switched to the new app.

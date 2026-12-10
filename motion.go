@@ -79,6 +79,7 @@ type animator struct {
 	reach     attention
 	greet     greeting
 	pat       headPat
+	doze      doze
 }
 
 type motionInput struct {
@@ -137,6 +138,11 @@ func (a *animator) basePose(s motionInput) pose {
 	a.updateDirection(s, dt)
 	a.greet.update(s)
 	breathQ, leanQ := a.life.step(s, dt, a.looking)
+	wave, waving := a.greet.poseAt(s.now)
+	busy := s.holding || s.runRow == 1 || s.runRow == 2 || waving ||
+		recently(s.tapAt, s.now, heartTime) || recently(s.jumpAt, s.now, jumpTime+sparkTime) ||
+		recently(a.pat.started, s.now, patTime)
+	nap, dozing := a.doze.step(s, dt, busy)
 	if elapsed := s.now.Sub(s.jumpAt); !s.jumpAt.IsZero() && elapsed >= 0 && elapsed < jumpTime {
 		t := float64(elapsed) / float64(jumpTime)
 		// Continuous small hop (17 atlas pixels at the apex). Arms can
@@ -146,13 +152,18 @@ func (a *animator) basePose(s motionInput) pose {
 	if s.runRow == 1 || s.runRow == 2 {
 		return pose{row: s.runRow, col: loopFrame(s.now.Sub(s.runAt), runTimes)}
 	}
-	if p, ok := a.greet.poseAt(s.now); ok {
-		return p
+	if waving {
+		return wave
+	}
+	if dozing {
+		return nap
 	}
 	if a.looking {
 		p := gazePose(a.direction)
 		p.breathQ, p.leanQ = breathQ, leanQ
 		return p
 	}
-	return pose{row: 0, col: loopFrame(s.now.Sub(s.started), idleTimes)}
+	p := pose{row: 0, col: loopFrame(s.now.Sub(s.started), idleTimes)}
+	a.doze.idle = p
+	return p
 }

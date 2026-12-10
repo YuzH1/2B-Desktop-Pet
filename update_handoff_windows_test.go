@@ -57,15 +57,15 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	sha := sha256.Sum256(update)
-	tag := "v1.9.0"
+	tag := "v1.9.1"
 	name := assetName(runtime.GOARCH)
 	asset := updateAsset{Name: name, State: "uploaded", Size: int64(len(update)),
 		Digest: fmt.Sprintf("sha256:%x", sha), URL: "https://github.com/" + repo + "/releases/download/" + tag + "/" + name}
-	release, _ := json.Marshal(updateOffer{Tag: tag, Assets: []updateAsset{asset}})
+	release, _ := json.Marshal(updateFeed{Schema: 1, Repository: repo, Version: tag, Assets: map[string]updateFeedAsset{name: {SHA256: hex.EncodeToString(sha[:]), Size: asset.Size}}})
 	client := githubUpdates(4 * time.Second)
 	client.Transport = fakeGitHub(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.String() {
-		case "https://api.github.com/repos/" + repo + "/releases/latest":
+		case staticReleaseFeedURL(repo):
 			return fakeResponse(200, release), nil
 		case asset.URL:
 			return fakeResponse(200, update), nil
@@ -73,7 +73,7 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 		return nil, errors.New("unexpected test URL")
 	})
 	ctx := context.Background()
-	offer, err := queryUpdate(ctx, client, repo, "v1.8.0", runtime.GOARCH)
+	offer, err := queryUpdate(ctx, client, repo, "v1.9.0", runtime.GOARCH)
 	if err != nil || offer.Tag != tag {
 		t.Fatalf("update check: %v, %q", err, offer.Tag)
 	}

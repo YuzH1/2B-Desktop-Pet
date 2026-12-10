@@ -101,7 +101,21 @@ func (a *desktopApp) updateResult() {
 	case res := <-a.updater.results:
 		a.updater.busy = false
 		if res.err != nil {
-			a.updateDialog("没有安装更新。\n"+res.err.Error(), 0x30)
+			text := "没有安装更新。\n" + res.err.Error()
+			repo, _, _ := localUpdateChannel()
+			if repo == "" || repo != res.repo {
+				a.updateDialog(text, 0x30)
+				return
+			}
+			// Only open the pinned release page after an explicit user click.
+			if a.updateDialog(text+"\n\n要打开 GitHub 发行页作为备用吗？", 0x134) == 6 {
+				verb := wide("open")
+				page := wide("https://github.com/" + repo + "/releases/latest")
+				ret, _, _ := openWindowsFile.Call(a.hwnd, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(page)), 0, 0, 1)
+				if ret <= 32 {
+					a.updateDialog("浏览器未能打开。发行地址：github.com/"+repo+"/releases", 0x30)
+				}
+			}
 			return
 		}
 		repo, root, err := localUpdateChannel()

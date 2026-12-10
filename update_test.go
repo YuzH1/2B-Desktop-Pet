@@ -97,7 +97,7 @@ func TestGitHubCheckStagesAndKeepsOriginal(t *testing.T) {
 			return nil, nil
 		}
 	})
-	offer, err := queryUpdate(context.Background(), client, repo, "v1.9.0", "amd64")
+	offer, err := queryGitHubReleaseAPI(context.Background(), client, repo, "v1.9.0", "amd64")
 	if err != nil || offer.Tag != fixture.Tag || gotAsset {
 		t.Fatalf("check failed or downloaded without approval: %+v, %v", offer, err)
 	}
@@ -158,7 +158,7 @@ func TestUpdateRejectsWrongRepositoryChecksumsAndArchitecture(t *testing.T) {
 			raw, _ := json.Marshal(x)
 			client := githubUpdates(2 * time.Second)
 			client.Transport = fakeGitHub(func(req *http.Request) (*http.Response, error) { return fakeResponse(200, raw), nil })
-			if _, err := queryUpdate(context.Background(), client, repo, "v1.8", "amd64"); err == nil {
+			if _, err := queryGitHubReleaseAPI(context.Background(), client, repo, "v1.8", "amd64"); err == nil {
 				t.Fatal("accepted bad release")
 			}
 		})

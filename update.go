@@ -22,7 +22,7 @@ import (
 // Default channel may be pinned by the maintainer at build time:
 // -ldflags "-X main.releaseRepo=OWNER/REPO".
 var releaseRepo string
-var appVersion = "v1.9.0"
+var appVersion = "v1.9.1"
 
 const (
 	repoConfig  = "2B-update-repo.txt"
@@ -153,6 +153,24 @@ func githubUpdates(timeout time.Duration) *http.Client {
 	}}
 }
 
+type updateHTTPError struct {
+	status      int
+	rateLimited bool
+}
+
+func (e *updateHTTPError) Error() string {
+	switch {
+	case e.rateLimited:
+		return "GitHub 暂时限制请求频率，请稍后再试。"
+	case e.status == http.StatusForbidden:
+		return "GitHub 拒绝了更新请求（403）。不一定是限流；请检查 GitHub 发行页是否能打开。"
+	case e.status == http.StatusNotFound:
+		return "更新文件不可访问，或还没有公开的正式发行版。"
+	default:
+		return fmt.Sprintf("GitHub 返回 HTTP %d。", e.status)
+	}
+}
+
 func getUpdate(ctx context.Context, client *http.Client, address string) (*http.Response, error) {
 	u, err := url.Parse(address)
 	if err != nil || !githubTransportURL(u) {
@@ -173,19 +191,15 @@ func getUpdate(ctx context.Context, client *http.Client, address string) (*http.
 	}
 	if res.StatusCode != http.StatusOK {
 		res.Body.Close()
-		switch res.StatusCode {
-		case 404:
-			return nil, errors.New("仓库不可访问，或还没有公开的正式发行版。")
-		case 403, 429:
-			return nil, errors.New("GitHub 暂时限制访问频率，请稍后再试。")
-		default:
-			return nil, fmt.Errorf("GitHub 返回 HTTP %d。", res.StatusCode)
-		}
+		rateLimited := res.StatusCode == http.StatusTooManyRequests ||
+			(res.StatusCode == http.StatusForbidden &&
+				(res.Header.Get("X-RateLimit-Remaining") == "0" || res.Header.Get("Retry-After") != ""))
+		return nil, &updateHTTPError{status: res.StatusCode, rateLimited: rateLimited}
 	}
 	return res, nil
 }
 
-func queryUpdate(ctx context.Context, client *http.Client, repo, current, arch string) (updateOffer, error) {
+func queryGitHubReleaseAPI(ctx context.Context, client *http.Client, repo, current, arch string) (updateOffer, error) {
 	var offer updateOffer
 	pinned, err := parseRepo(repo)
 	if err != nil || pinned != repo {

@@ -34,13 +34,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:RUNNER_TEMP '2B desktop update test'
           New-Item -ItemType Directory -Path $dir | Out-Null
-          $old = Join-Path $dir '2B-v1.8.0.exe'
-          $new = Join-Path $dir '2B-v1.9.0.exe'
-          Invoke-WebRequest -Uri 'https://github.com/YuzH1/2B-Desktop-Pet/releases/download/v1.8.0/2B-Desktop-Pet-x64.exe' -OutFile $old
-          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ine '5a78a9b3f1eeb01d0a3d7c05cff1924cf91c526dc59709c3928a3f126560bdcb') {
+          $old = Join-Path $dir '2B-v1.9.0.exe'
+          $new = Join-Path $dir '2B-v1.9.1.exe'
+          Invoke-WebRequest -Uri 'https://github.com/YuzH1/2B-Desktop-Pet/releases/download/v1.9.0/2B-Desktop-Pet-x64.exe' -OutFile $old
+          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ine '5c453621ddad9c7442f6aad432bc9e96091012c15b7e196226a7cb2317ebba65') {
             throw 'The published baseline does not match its expected SHA-256.'
           }
-          go build -buildvcs=false -trimpath -ldflags '-s -w -H=windowsgui -X main.appVersion=v1.9.0 -X main.releaseRepo=yuzh1/2b-desktop-pet' -o $new .
+          go build -buildvcs=false -trimpath -ldflags '-s -w -H=windowsgui -X main.appVersion=v1.9.1 -X main.releaseRepo=yuzh1/2b-desktop-pet' -o $new .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "TWO_B_OLD_EXE=$old" >> $env:GITHUB_ENV
           "TWO_B_NEW_EXE=$new" >> $env:GITHUB_ENV

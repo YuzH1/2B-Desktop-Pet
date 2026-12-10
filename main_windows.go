@@ -5,7 +5,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -220,6 +219,7 @@ func workArea(p point) rect {
 
 type desktopApp struct {
 	updater              updateControls
+	incoming             *incomingHandoff
 	preferencesPath      string
 	lastPreferences      desktopPreferences
 	preferencesReady     bool
@@ -302,6 +302,16 @@ func (a *desktopApp) draw(now time.Time, force bool) error {
 }
 
 func (a *desktopApp) tick(now time.Time) {
+	if h := a.incoming; h != nil {
+		if eventSet(h.commit) {
+			a.incoming = nil
+			a.preferencesReady = true
+			a.savePreferences()
+		} else if h.aborted() {
+			destroyWindow.Call(a.hwnd)
+			return
+		}
+	}
 	if err := a.draw(now, false); err != nil {
 		a.err = err
 		destroyWindow.Call(a.hwnd)
@@ -526,6 +536,10 @@ func windowProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 }
 
 func startDesktop() (*desktopApp, error) {
+	return createDesktop(nil)
+}
+
+func createDesktop(incoming *incomingHandoff) (*desktopApp, error) {
 	const exTool = 0x00000080
 	const exTop = 0x00000008
 	const exLayered = 0x00080000
@@ -543,7 +557,7 @@ func startDesktop() (*desktopApp, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &desktopApp{area: s, start: time.Now(), follow: followNearby, preferencesPath: prefsPath}
+	a := &desktopApp{area: s, start: time.Now(), follow: followNearby, preferencesPath: prefsPath, incoming: incoming}
 	if restored {
 		a.lastPreferences = prefs
 		a.follow = prefs.Follow
@@ -578,15 +592,22 @@ func startDesktop() (*desktopApp, error) {
 		a.close()
 		return nil, err
 	}
+	if incoming != nil && incoming.aborted() {
+		a.close()
+		return nil, fmt.Errorf("更新启动已取消")
+	}
 	showWindow.Call(h, 4) // SW_SHOWNOACTIVATE.
-	a.preferencesReady = true
-	if restored {
+	a.preferencesReady = incoming == nil
+	if restored && a.preferencesReady {
 		a.savePreferences() // Persists relocation if a monitor disappeared while closed.
 	}
 	return a, nil
 }
 
 func (a *desktopApp) close() {
+	if a.updater.cancel != nil {
+		a.updater.cancel()
+	}
 	if a.area != nil && a.preferencesReady {
 		a.clampToWorkArea()
 		a.savePreferences()
@@ -634,6 +655,14 @@ func (a *desktopApp) loop() error {
 		}
 		defer killWindowTimer.Call(a.hwnd, 1)
 	}
+	if h := a.incoming; h != nil {
+		if h.aborted() {
+			return nil
+		}
+		if err := setHandoffEvent(h.ready); err != nil {
+			return err
+		}
+	}
 
 	for !a.exited {
 		r, _, err := waitInput.Call(n, uintptr(unsafe.Pointer(handles)), 0xFFFFFFFF, 0x04FF, 4)
@@ -661,6 +690,21 @@ func (a *desktopApp) loop() error {
 }
 
 func runDesktop() error {
+	if len(os.Args) > 1 {
+		if pid, token, ok := parseHandoffArgument(os.Args[1]); ok {
+			incoming := openIncoming(pid, token)
+			if incoming == nil {
+				return nil // No active, matching ticket. Never bypass the guard.
+			}
+			defer incoming.close()
+			a, err := createDesktop(incoming)
+			if err == nil {
+				_ = a.loop()
+				a.close()
+			}
+			return nil // The old instance owns startup diagnostics.
+		}
+	}
 	h, alreadyOpen, err := acquireSingleInstance(instanceMutex)
 	if err != nil {
 		return err
@@ -669,13 +713,7 @@ func runDesktop() error {
 		// A second click should neither create another pet nor steal focus.
 		return nil
 	}
-	releaseInstance := func() {
-		if h != 0 {
-			closeHandle.Call(h)
-			h = 0
-		}
-	}
-	defer releaseInstance()
+	defer closeHandle.Call(h)
 
 	// v1.0 and v1.1 predate the mutex. Refuse to draw over a legacy
 	// standalone window if it is already running on the current desktop.
@@ -685,32 +723,19 @@ func runDesktop() error {
 		warn("旧版 2B 桌宠还在运行。请右键旧版，选择「退出 2B」，再打开新版。", 0x30)
 		return nil
 	}
-	// Opening the original portable file after a confirmed update still
-	// uses the validated newer version. No old EXE needs to be overwritten.
-	if _, root, _ := localUpdateChannel(); root != "" {
-		if installed := managedUpdate(root, appVersion, runtime.GOARCH); installed != "" {
-			releaseInstance()
-			if err := launchUpdated(installed); err != nil {
-				os.Remove(filepath.Join(root, updateState))
-				return fmt.Errorf("%w 请重新打开原程序。", err)
-			}
-			return nil
-		}
-	}
 	a, err := startDesktop()
 	if err != nil {
 		return err
 	}
-	err = a.loop()
-	a.close()
-	if err == nil && a.updater.restart != "" {
-		releaseInstance()
-		if err = launchUpdated(a.updater.restart); err != nil {
-			os.Remove(filepath.Join(a.updater.root, updateState))
-			return fmt.Errorf("%w 原程序未被替换，可重新打开。", err)
+	defer a.close()
+	// A previously selected update is tried with the same visible-window
+	// handshake. Opening an older shortcut never leaves an empty desktop.
+	if repo, root, _ := localUpdateChannel(); root != "" {
+		if selected, path := managedSelection(root, appVersion, runtime.GOARCH); path != "" {
+			a.beginUpdateHandoff(repo, root, path, selected, true)
 		}
 	}
-	return err
+	return a.loop()
 }
 
 func warn(message string, style uintptr) {

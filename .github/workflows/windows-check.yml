@@ -34,13 +34,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:RUNNER_TEMP '2B desktop update test'
           New-Item -ItemType Directory -Path $dir | Out-Null
-          $old = Join-Path $dir '2B-v1.9.1.exe'
-          $new = Join-Path $dir '2B-v1.9.2.exe'
-          Invoke-WebRequest -Uri 'https://github.com/YuzH1/2B-Desktop-Pet/releases/download/v1.9.1/2B-Desktop-Pet-x64.exe' -OutFile $old
-          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ine 'ca58618d16b63e313aba16ba0d0c156dd5d2bc0910049f678449f4ac601c3465') {
+          $old = Join-Path $dir '2B-v1.9.2.exe'
+          $new = Join-Path $dir '2B-v1.9.3.exe'
+          Invoke-WebRequest -Uri 'https://github.com/YuzH1/2B-Desktop-Pet/releases/download/v1.9.2/2B-Desktop-Pet-x64.exe' -OutFile $old
+          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ine '70c4b534009181504c8702ccb05633d1b7b47c54ee55fd0a2c7a4a2772b6cfbd') {
             throw 'The published baseline does not match its expected SHA-256.'
           }
-          go build -buildvcs=false -trimpath -ldflags '-s -w -H=windowsgui -X main.appVersion=v1.9.2 -X main.releaseRepo=yuzh1/2b-desktop-pet' -o $new .
+          go build -buildvcs=false -trimpath -ldflags '-s -w -H=windowsgui -X main.appVersion=v1.9.3 -X main.releaseRepo=yuzh1/2b-desktop-pet' -o $new .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host "Candidate SHA-256: $((Get-FileHash -Algorithm SHA256 $new).Hash)"
           "TWO_B_OLD_EXE=$old" >> $env:GITHUB_ENV
@@ -52,4 +52,6 @@ jobs:
           New-Item -ItemType Directory -Path $isolated | Out-Null
           $env:LOCALAPPDATA = $isolated
           $env:TWO_B_ISOLATED_WINDOWS_SMOKE = '1'
+          go test -buildvcs=false -count=1 -v -timeout=2m -run '^TestWindowsConfirmedRestart$' .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -buildvcs=false -count=1 -v -timeout=2m -run '^(TestNativeWindowsOverlay|TestWindowsUpdateHandoff)$' .

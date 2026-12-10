@@ -22,7 +22,7 @@ import (
 // Default channel may be pinned by the maintainer at build time:
 // -ldflags "-X main.releaseRepo=OWNER/REPO".
 var releaseRepo string
-var appVersion = "v1.9.2"
+var appVersion = "v1.9.3"
 
 const (
 	repoConfig  = "2B-update-repo.txt"
@@ -369,22 +369,27 @@ func atomicUpdateWrite(path string, data []byte) error {
 }
 
 func managedUpdate(root, current, arch string) string {
+	_, path := managedSelection(root, current, arch)
+	return path
+}
+
+func managedSelection(root, current, arch string) (installRecord, string) {
 	body, err := readSmall(filepath.Join(root, updateState), 4096)
 	if err != nil {
-		return ""
+		return installRecord{}, ""
 	}
 	var d installRecord
 	if json.Unmarshal(body, &d) != nil {
-		return ""
+		return installRecord{}, ""
 	}
 	installed, ok := parseTag(d.Tag)
 	running, currentOK := parseTag(current)
 	if !ok || !currentOK || !installed.newerThan(running) {
-		return ""
+		return installRecord{}, ""
 	}
 	path, err := installPath(root, d, arch)
 	if err != nil || matchesFile(path, d, arch) != nil {
-		return ""
+		return installRecord{}, ""
 	}
-	return path
+	return d, path
 }

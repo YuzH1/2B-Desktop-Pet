@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -22,18 +21,18 @@ const wmUpdateResult = 0x8000 + 57
 var openWindowsFile = syscall.NewLazyDLL("shell32.dll").NewProc("ShellExecuteW")
 
 type updateReply struct {
-	repo   string
-	offer  updateOffer
-	record installRecord
-	ready  bool
-	err    error
+	repo    string
+	offer   updateOffer
+	record  installRecord
+	ready   bool
+	started bool
+	err     error
 }
 
 type updateControls struct {
 	results chan updateReply
 	busy    bool
-	restart string
-	root    string
+	cancel  context.CancelFunc
 }
 
 func localUpdateChannel() (repo, root string, err error) {
@@ -76,7 +75,7 @@ func (a *desktopApp) runUpdateJob(fn func() updateReply) {
 
 func (a *desktopApp) checkUpdates() {
 	if a.updater.busy {
-		a.updateDialog("正在检查或下载更新，请稍等。", 0x40)
+		a.updateDialog("正在检查、下载或启动新版，请稍等。", 0x40)
 		return
 	}
 	repo, _, err := localUpdateChannel()
@@ -100,6 +99,18 @@ func (a *desktopApp) updateResult() {
 	select {
 	case res := <-a.updater.results:
 		a.updater.busy = false
+		if res.started {
+			if a.updater.cancel != nil {
+				a.updater.cancel()
+				a.updater.cancel = nil
+			}
+			if res.err != nil {
+				a.updateDialog("新版未能启动，当前桌宠继续运行。\n\n"+res.err.Error(), 0x30)
+				return
+			}
+			destroyWindow.Call(a.hwnd) // The new window is live and committed.
+			return
+		}
 		if res.err != nil {
 			text := "没有安装更新。\n" + res.err.Error()
 			repo, _, _ := localUpdateChannel()
@@ -125,30 +136,18 @@ func (a *desktopApp) updateResult() {
 		}
 		if res.ready {
 			path, err := installPath(root, res.record, runtime.GOARCH)
-			if err == nil {
-				err = matchesFile(path, res.record, runtime.GOARCH)
-			}
-			if err == nil {
-				err = markInternetFile(path, repo)
-			}
 			if err != nil {
 				a.updateDialog("新版未启动。\n"+err.Error(), 0x30)
 				return
 			}
-			raw, _ := json.Marshal(res.record)
-			if err = atomicUpdateWrite(filepath.Join(root, updateState), raw); err != nil {
-				a.updateDialog("无法保存更新。\n"+err.Error(), 0x30)
-				return
-			}
-			a.updater.restart, a.updater.root = path, root
-			destroyWindow.Call(a.hwnd)
+			a.beginUpdateHandoff(repo, root, path, res.record, false)
 			return
 		}
 		if res.offer.Tag == "" {
 			a.updateDialog("已经是最新版本："+appVersion, 0x40)
 			return
 		}
-		prompt := fmt.Sprintf("发现新版 %s（当前 %s）。\n发行来源：github.com/%s\n大小约 %.1f MB。\n\n下载并验证后会重启桌宠，原程序会保留。\n现在更新吗？", res.offer.Tag, appVersion, repo, float64(res.offer.Asset.Size)/1e6)
+		prompt := fmt.Sprintf("发现新版 %s（当前 %s）。\n发行来源：github.com/%s\n大小约 %.1f MB。\n\n新版窗口开启后才会关闭当前桌宠。Windows 可能会要求确认。\n现在更新吗？", res.offer.Tag, appVersion, repo, float64(res.offer.Asset.Size)/1e6)
 		if a.updateDialog(prompt, 0x124) != 6 {
 			return
 		} // Yes/No; default No.
@@ -162,22 +161,30 @@ func (a *desktopApp) updateResult() {
 	}
 }
 
+func (a *desktopApp) beginUpdateHandoff(repo, root, path string, data installRecord, alreadySelected bool) {
+	ctx, cancel := context.WithCancel(context.Background())
+	a.updater.cancel = cancel
+	a.savePreferences()
+	owner := a.hwnd
+	a.runUpdateJob(func() updateReply {
+		err := matchesFile(path, data, runtime.GOARCH)
+		if err == nil {
+			err = markInternetFile(path, repo)
+		}
+		if err == nil {
+			err = confirmedRestart(ctx, owner, path, func(signal func() error) error {
+				if alreadySelected {
+					return signal()
+				}
+				return commitUpdate(root, data, signal)
+			})
+		}
+		return updateReply{repo: repo, started: true, err: err}
+	})
+}
+
 func markInternetFile(path, repo string) error {
 	// Preserve Windows Internet provenance for the downloaded executable.
 	// Never unblock it or change Windows' protection settings.
 	return os.WriteFile(path+":Zone.Identifier", []byte("[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://github.com/"+repo+"/releases\r\n"), 0600)
-}
-
-func launchUpdated(path string) error {
-	if !filepath.IsAbs(path) {
-		return errors.New("更新路径不是绝对路径。")
-	}
-	verb := wide("open")
-	file := wide(path)
-	dir := wide(filepath.Dir(path))
-	ret, _, _ := openWindowsFile.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, uintptr(unsafe.Pointer(dir)), 1)
-	if ret <= 32 {
-		return fmt.Errorf("Windows 未能启动新版（%d）。", ret)
-	}
-	return nil
 }

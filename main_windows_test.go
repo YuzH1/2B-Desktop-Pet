@@ -53,22 +53,32 @@ func TestNativeWindowsOverlay(t *testing.T) {
 	for dir := 0; dir < steps; dir++ {
 		angle := float64(dir) * directionStep
 		moveTo := point{c.x + int32(math.Round(120*math.Sin(angle))), c.y - int32(math.Round(120*math.Cos(angle)))}
-		moved, _, _ := setPos.Call(uintptr(moveTo.x), uintptr(moveTo.y))
-		if moved == 0 {
-			t.Fatal("the native system cursor did not move")
-		}
-		after, ok := pointer()
-		if !ok || after != moveTo {
-			t.Fatalf("GetCursorPos gives %+v, want %+v", after, moveTo)
-		}
-		for j := 0; j < 18; j++ {
-			now = now.Add(16 * time.Millisecond)
-			if err := a.draw(now, false); err != nil {
-				t.Fatal(err)
+		var after point
+		var matched bool
+		for attempt := 0; attempt < 3 && !matched; attempt++ {
+			moved, _, _ := setPos.Call(uintptr(moveTo.x), uintptr(moveTo.y))
+			if moved == 0 {
+				t.Fatal("the native system cursor did not move")
 			}
+			var ok bool
+			after, ok = pointer()
+			if !ok || after != moveTo {
+				continue
+			}
+			for j := 0; j < 22; j++ {
+				now = now.Add(16 * time.Millisecond)
+				if err := a.draw(now, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Hosted Windows runners can reassert their own cursor briefly
+			// while starting a job. Re-establish the input rather than
+			// comparing a pose drawn for an OS-moved pointer.
+			after, ok = pointer()
+			matched = ok && after == moveTo && a.drawn.sameSprite(gazePose(dir))
 		}
-		if !a.drawn.sameSprite(gazePose(dir)) {
-			t.Errorf("system cursor %+v selected %+v, wanted direction %d", after, a.drawn, dir)
+		if !matched {
+			t.Errorf("system cursor %+v selected %+v, wanted direction %d at %+v", after, a.drawn, dir, moveTo)
 		}
 	}
 	held := a.drawn

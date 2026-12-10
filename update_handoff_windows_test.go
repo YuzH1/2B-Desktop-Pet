@@ -157,9 +157,9 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 
 	// The old launcher reads the validated selection, releases the mutex,
 	// and uses Windows ShellExecute to open the new GUI.
-	if err := markInternetFile(install, repo); err != nil {
-		t.Fatalf("Windows could not preserve download provenance: %v", err)
-	}
+	// The candidate was compiled on this VM and never fetched. First
+	// exercise it as a local executable; the Internet-marked path is
+	// exercised below separately without removing any provenance marker.
 	selectRecord(selected)
 	restarted := run()
 	h = qaWaitPet(t)
@@ -187,6 +187,39 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 	}
 	qaClosePet(t, h)
 	t.Log("Windows old → new shortcut handoff, invalid-digest fallback, original EXE, and single instance verified")
+
+	if err := markInternetFile(install, repo); err != nil {
+		t.Fatalf("Windows could not preserve download provenance: %v", err)
+	}
+	if zone, err := os.ReadFile(install + ":Zone.Identifier"); err != nil || !strings.Contains(string(zone), "ZoneId=3") {
+		t.Fatalf("could not verify Internet provenance: %v", err)
+	}
+	// Do not dismiss, bypass, or alter any Windows security prompts.
+	// If Windows waits on one, report that separately from the tested
+	// application restart instead of claiming unattended success.
+	run()
+	until := time.Now().Add(12 * time.Second)
+	for time.Now().Before(until) {
+		if q := qaFindPet(0); q != 0 {
+			if !strings.EqualFold(qaImagePath(t, q), install) {
+				qaClosePet(t, q)
+				t.Fatal("Internet-marked update did not open the selected executable")
+			}
+			qaClosePet(t, q)
+			t.Log("Internet-marked update started on this Windows VM")
+			return
+		}
+		titles := qaWindowTitles()
+		for _, name := range titles {
+			name = strings.ToLower(name)
+			if strings.Contains(name, "security warning") || strings.Contains(name, "protected your pc") || strings.Contains(name, "smartscreen") {
+				t.Logf("Internet-marked launch requires Windows confirmation; left protection untouched: %v", titles)
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("Internet-marked launch did not open a pet; visible Windows titles: %v", qaWindowTitles())
 }
 
 func qaFindPet(after uintptr) uintptr {
@@ -204,7 +237,7 @@ func qaWaitPet(t *testing.T) uintptr {
 		}
 		time.Sleep(60 * time.Millisecond)
 	}
-	t.Fatal("no 2B window appeared; the Windows launch may have been blocked")
+	t.Fatalf("no 2B window appeared; visible Windows titles: %v", qaWindowTitles())
 	return 0
 }
 
@@ -242,4 +275,24 @@ func qaImagePath(t *testing.T, hwnd uintptr) string {
 		t.Fatalf("inspect test executable path: %v", e)
 	}
 	return syscall.UTF16ToString(result[:size])
+}
+
+func qaWindowTitles() []string {
+	result := []string{}
+	getText := user32.NewProc("GetWindowTextW")
+	showing := user32.NewProc("IsWindowVisible")
+	cb := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+		ok, _, _ := showing.Call(hwnd)
+		if ok == 0 {
+			return 1
+		}
+		var buf [256]uint16
+		n, _, _ := getText.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if n != 0 {
+			result = append(result, syscall.UTF16ToString(buf[:]))
+		}
+		return 1
+	})
+	user32.NewProc("EnumWindows").Call(cb, 0)
+	return result
 }

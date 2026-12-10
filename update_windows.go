@@ -105,7 +105,14 @@ func (a *desktopApp) updateResult() {
 				a.updater.cancel = nil
 			}
 			if res.err != nil {
-				a.updateDialog("新版未能启动，当前桌宠继续运行。\n\n"+res.err.Error(), 0x30)
+				notice := "新版未能启动，当前桌宠继续运行。\n\n" + res.err.Error()
+				if a.fullscreenHidden || (a.area != nil && a.fullscreen.hidden(a.hwnd, a.center(), time.Now())) {
+					// A game or video may have gone fullscreen while the update
+					// downloaded. Leave it alone until 2B is visible again.
+					a.pendingNotice = notice
+				} else {
+					a.updateDialog(notice, 0x30)
+				}
 				return
 			}
 			destroyWindow.Call(a.hwnd) // The new window is live and committed.

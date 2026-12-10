@@ -130,6 +130,9 @@ func (b *bank) paint(dst []byte, p pose) {
 	if p.reaction.kind != noReaction {
 		b.decorate(dst, p)
 	}
+	if p.candy.active {
+		b.paintCandy(dst, p, p.candy)
+	}
 }
 
 func (b *bank) paintSprite(dst []byte, p pose) {

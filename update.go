@@ -22,7 +22,7 @@ import (
 // Default channel may be pinned by the maintainer at build time:
 // -ldflags "-X main.releaseRepo=OWNER/REPO".
 var releaseRepo string
-var appVersion = "v1.9.3"
+var appVersion = "v1.9.4"
 
 const (
 	repoConfig  = "2B-update-repo.txt"

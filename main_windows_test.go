@@ -186,3 +186,85 @@ func TestNativeWindowsOverlay(t *testing.T) {
 		closeHandle.Call(mainTimer)
 	}
 }
+
+// Exercise real layered windows and menu commands, using controlled
+// fullscreen observations and clock advance rather than a real 25-min wait.
+func TestNativeDesktopExtras(t *testing.T) {
+	if os.Getenv("TWO_B_ISOLATED_WINDOWS_SMOKE") != "1" {
+		t.Skip("requires an isolated Windows desktop")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	a, err := startDesktop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.close()
+	a.fullscreen.gate = fullscreenGate{}
+	var simulatedFullscreen uintptr
+	a.fullscreen.probe = func(uintptr, point) uintptr { return simulatedFullscreen }
+	now := time.Now()
+	current := func() {
+		t.Helper()
+		if err := a.draw(now, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	advance := func(d time.Duration) {
+		t.Helper()
+		end := now.Add(d)
+		for now.Before(end) {
+			now = now.Add(min(16*time.Millisecond, end.Sub(now)))
+			current()
+		}
+	}
+	visible := func(h uintptr) bool {
+		yes, _, _ := petWindowVisible.Call(h)
+		return yes != 0
+	}
+	current()
+	where := a.where
+	a.menuCommand(menuCandy, a.center(), now)
+	a.menuCommand(menuFocusStart, a.center(), now)
+	started := now
+	advance(1700 * time.Millisecond)
+	if !a.drawn.candy.active || !visible(a.hwnd) || !visible(a.companion.hwnd) || !a.focus.active() {
+		t.Fatal("the explicit candy and focus menu commands did not start")
+	}
+	simulatedFullscreen = 1
+	advance(500 * time.Millisecond)
+	if !a.fullscreenHidden || visible(a.hwnd) || visible(a.companion.hwnd) || !a.candyStarted.IsZero() {
+		t.Fatal("2B and Pod must both hide, cancelling the interrupted candy animation")
+	}
+	now = started.Add(focusDuration + time.Second)
+	current()
+	if a.focus.active() || !a.focusDone || !a.focusCue.IsZero() {
+		t.Fatal("focus should complete in fullscreen without queuing a visual cue")
+	}
+	simulatedFullscreen = 0
+	advance(500 * time.Millisecond)
+	if !visible(a.hwnd) || visible(a.companion.hwnd) || a.where != where || a.drawn.candy.active {
+		t.Fatal("leaving fullscreen must restore 2B in place without replaying old actions")
+	}
+
+	a.menuCommand(menuFocusStart, a.center(), now)
+	end := now.Add(focusDuration)
+	now = end
+	current()
+	advance(300 * time.Millisecond)
+	if !visible(a.companion.hwnd) || !a.companion.lastCueOnly || a.companion.lastCue == 0 || !a.focusDone {
+		t.Fatal("the visible timer completion must give Pod one silent pulse")
+	}
+	advance(focusCueTime)
+	if visible(a.companion.hwnd) {
+		t.Fatal("the Pod pulse must end, without joining the regular flight")
+	}
+	a.menuCommand(menuFocusStart, a.center(), now)
+	a.menuCommand(menuFocusStop, a.center(), now)
+	now = now.Add(focusDuration + time.Second)
+	current()
+	if a.focusDone || !a.focusCue.IsZero() || visible(a.companion.hwnd) {
+		t.Fatal("cancelled focus must not light up Pod")
+	}
+}

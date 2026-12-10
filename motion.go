@@ -20,6 +20,7 @@ type pose struct {
 	liftQ          int
 	breathQ, leanQ int
 	reaction       reactionFrame
+	candy          candyFrame
 	pod            uint16
 }
 

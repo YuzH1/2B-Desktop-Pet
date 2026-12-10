@@ -24,6 +24,7 @@ var (
 	destroyWindow    = user32.NewProc("DestroyWindow")
 	updateLayer      = user32.NewProc("UpdateLayeredWindow")
 	showWindow       = user32.NewProc("ShowWindow")
+	setWindowPos     = user32.NewProc("SetWindowPos")
 	messageBox       = user32.NewProc("MessageBoxW")
 	loadCursor       = user32.NewProc("LoadCursorW")
 	getCursor        = user32.NewProc("GetCursorPos")
@@ -237,6 +238,15 @@ type desktopApp struct {
 	jump, tap, run, move time.Time
 	companion            podWindow
 	pod                  time.Time
+	candyStarted         time.Time
+	candySide            podSide
+	focus                focusTimer
+	focusCue             time.Time
+	focusDone            bool
+	fullscreen           fullscreenGuard
+	fullscreenHidden     bool
+	shown                bool
+	pendingNotice        string
 	drawn                pose
 	drawnAt              point
 	hasDrawn             bool
@@ -261,14 +271,56 @@ func (a *desktopApp) clampToWorkArea() {
 	a.where = point(clampPreferencePosition(preferencePoint(a.where), preferenceWorkArea(r), w, h))
 }
 
+func hideLayerWindow(hwnd uintptr) {
+	const hideWithoutActivation = 0x80 | 0x10 | 0x04 | 0x02 | 0x01
+	if ok, _, _ := setWindowPos.Call(hwnd, 0, 0, 0, 0, 0, hideWithoutActivation); ok == 0 {
+		showWindow.Call(hwnd, 0)
+	}
+}
+
 func (a *desktopApp) draw(now time.Time, force bool) error {
 	if a.painting || a.exited || a.hwnd == 0 || a.area == nil {
 		return nil
 	}
 	a.painting = true
 	defer func() { a.painting = false }()
-	p, ok := pointer()
 	c := a.center()
+	hidden := a.fullscreen.hidden(a.hwnd, c, now)
+	if a.focus.tick(now) {
+		a.focusDone = true
+		if !hidden {
+			a.focusCue = now
+		}
+	}
+	if hidden {
+		if !a.fullscreenHidden {
+			a.anim = animator{}
+			a.pod, a.focusCue = time.Time{}, time.Time{}
+			a.tap, a.jump = time.Time{}, time.Time{}
+			if a.press.active {
+				dragged := a.press.dragged
+				a.press = leftPress{}
+				if captured, _, _ := getCapture.Call(); captured == a.hwnd {
+					releaseCapture.Call()
+				}
+				if dragged {
+					a.clampToWorkArea()
+					a.savePreferences()
+				}
+			}
+			a.cancelCandy()
+			a.companion.hide()
+			if a.shown {
+				hideLayerWindow(a.hwnd)
+				a.shown = false
+			}
+		}
+		a.fullscreenHidden, a.last = true, now
+		return nil
+	}
+	force = force || a.fullscreenHidden || !a.shown
+	a.fullscreenHidden = false
+	p, ok := pointer()
 	row := 0
 	if a.press.dragged && now.Sub(a.move) <= 145*time.Millisecond {
 		row = a.runRow
@@ -283,21 +335,33 @@ func (a *desktopApp) draw(now time.Time, force bool) error {
 		jumpAt: a.jump, runAt: a.run, tapAt: a.tap, podAt: a.pod, runRow: row,
 	})
 	a.last = now
-	a.drawPodWindow(c, next.pod)
+	podTick := next.pod
 	next.pod = 0 // Pod ticks must never invalidate the 2B-only render cache.
-	if !force && a.hasDrawn && a.drawn == next && a.drawnAt == a.where {
-		return nil
+	if f := candyAt(now, a.candyStarted); f.active && !a.press.active {
+		if a.candySide == podNoSide && a.companion.visible {
+			a.candySide = a.companion.side
+		}
+		f.side = a.candySide
+		next = candyPose(pose{row: 0, col: 0}, f)
+		next.candy = f
 	}
-	w, h := a.area.image.width, a.area.image.height
-	a.area.image.paint(unsafe.Slice((*byte)(a.area.memory), w*h*4), next)
-	dim := size{int32(w), int32(h)}
-	origin := point{}
-	alpha := blendFunction{0, 0, 255, 1}
-	yes, _, err := updateLayer.Call(a.hwnd, 0, uintptr(unsafe.Pointer(&a.where)), uintptr(unsafe.Pointer(&dim)), a.area.dc, uintptr(unsafe.Pointer(&origin)), 0, uintptr(unsafe.Pointer(&alpha)), 2)
-	if yes == 0 {
-		return fmt.Errorf("draw 2B: %w", err)
+	if force || !a.hasDrawn || a.drawn != next || a.drawnAt != a.where {
+		w, h := a.area.image.width, a.area.image.height
+		a.area.image.paint(unsafe.Slice((*byte)(a.area.memory), w*h*4), next)
+		dim := size{int32(w), int32(h)}
+		origin := point{}
+		alpha := blendFunction{0, 0, 255, 1}
+		yes, _, err := updateLayer.Call(a.hwnd, 0, uintptr(unsafe.Pointer(&a.where)), uintptr(unsafe.Pointer(&dim)), a.area.dc, uintptr(unsafe.Pointer(&origin)), 0, uintptr(unsafe.Pointer(&alpha)), 2)
+		if yes == 0 {
+			return fmt.Errorf("draw 2B: %w", err)
+		}
+		a.drawn, a.drawnAt, a.hasDrawn = next, a.where, true
 	}
-	a.drawn, a.drawnAt, a.hasDrawn = next, a.where, true
+	if !a.shown {
+		showWindow.Call(a.hwnd, 4) // SW_SHOWNOACTIVATE, only after the new frame.
+		a.shown = true
+	}
+	a.drawPodWindow(c, podTick, focusCueFrame(now, a.focusCue))
 	return nil
 }
 
@@ -315,6 +379,12 @@ func (a *desktopApp) tick(now time.Time) {
 	if err := a.draw(now, false); err != nil {
 		a.err = err
 		destroyWindow.Call(a.hwnd)
+		return
+	}
+	if !a.fullscreenHidden && a.pendingNotice != "" {
+		notice := a.pendingNotice
+		a.pendingNotice = ""
+		a.updateDialog(notice, 0x30)
 	}
 }
 
@@ -337,6 +407,15 @@ func (a *desktopApp) changeSize(w int) {
 	a.tick(time.Now())
 	a.savePreferences()
 }
+
+const (
+	menuCandy      = 16
+	menuFocusStart = 17
+	menuFocusStop  = 18
+)
+
+// A preview identifies itself without advancing the stable update channel.
+var previewLabel string
 
 func (a *desktopApp) menu() {
 	p, ok := pointer()
@@ -367,10 +446,22 @@ func (a *desktopApp) menu() {
 	append(0x800, 0, "")
 	append(0, 10, "挥挥手")
 	append(0, 2, "跳一下")
-	if recently(a.pod, time.Now(), podTime) {
+	now := time.Now()
+	if recently(a.pod, now, podTime) {
 		append(0, 11, "收回 Pod")
 	} else {
 		append(0, 12, "召唤 Pod")
+	}
+	append(0, menuCandy, "Pod 送糖")
+	append(0x800, 0, "")
+	if a.focus.active() {
+		append(0x3, 0, "专注剩余 "+focusRemainingLabel(a.focus.remaining(now)))
+		append(0, menuFocusStop, "取消专注计时")
+	} else {
+		if a.focusDone {
+			append(0x3, 0, "上次专注已完成")
+		}
+		append(0, menuFocusStart, "开始 25 分钟专注")
 	}
 	append(0x800, 0, "")
 	append(checked(a.area.image.width == 96), 3, "小号")
@@ -378,13 +469,21 @@ func (a *desktopApp) menu() {
 	append(checked(a.area.image.width == 216), 5, "大号")
 	append(0, 6, "回到右下角")
 	append(0x800, 0, "")
-	append(0, 15, "检查更新（"+appVersion+"）")
+	label := appVersion
+	if previewLabel != "" {
+		label = previewLabel
+	}
+	append(0, 15, "检查更新（"+label+"）")
 	append(0, 7, "退出 2B")
 	// A deliberate right click may focus this standard system menu. Normal
 	// painting, movement, and window startup never activate the desktop pet.
 	foreground.Call(a.hwnd)
 	cmd, _, _ := trackMenu.Call(m, 0x102, uintptr(p.x), uintptr(p.y), a.hwnd, 0)
 	postMessage.Call(a.hwnd, wmNull, 0, 0)
+	a.menuCommand(cmd, p, time.Now())
+}
+
+func (a *desktopApp) menuCommand(cmd uintptr, p point, now time.Time) {
 	switch cmd {
 	case 15:
 		a.checkUpdates()
@@ -396,9 +495,26 @@ func (a *desktopApp) menu() {
 		a.changeFollow(followOff)
 	case 11:
 		a.pod = time.Time{}
+		a.cancelCandy()
 	case 12:
-		a.pod = time.Now()
+		a.pod = now
+		a.cancelCandy()
+	case menuCandy:
+		if !candyAt(now, a.candyStarted).active {
+			a.candyStarted = now
+			a.candySide = podNoSide
+			a.pod = a.candyStarted
+			a.tap, a.jump = time.Time{}, time.Time{}
+			a.anim = animator{}
+		}
+	case menuFocusStart:
+		a.focus.start(now)
+		a.focusDone, a.focusCue = false, time.Time{}
+	case menuFocusStop:
+		a.focus.stop()
+		a.focusDone, a.focusCue = false, time.Time{}
 	case 10:
+		a.cancelCandy()
 		a.anim.pat.started = time.Time{}
 		a.tap = time.Time{}
 		a.anim.greet.wave = time.Now()
@@ -420,7 +536,12 @@ func (a *desktopApp) menu() {
 	}
 }
 
+func (a *desktopApp) cancelCandy() {
+	a.candyStarted, a.candySide = time.Time{}, podNoSide
+}
+
 func (a *desktopApp) startHop() {
+	a.cancelCandy()
 	a.tap = time.Time{}
 	a.jump = time.Now()
 	a.tick(a.jump)
@@ -466,6 +587,7 @@ func windowProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmDown:
 		if p, ok := pointer(); ok {
+			a.cancelCandy()
 			a.grab = point{p.x - a.where.x, p.y - a.where.y}
 			a.mouseLast = p
 			a.press.begin(p.x, p.y)
@@ -588,15 +710,14 @@ func createDesktop(incoming *incomingHandoff) (*desktopApp, error) {
 		return nil, fmt.Errorf("open 2B window: %w", err)
 	}
 	a.hwnd = h
-	if err := a.draw(time.Now(), true); err != nil {
-		a.close()
-		return nil, err
-	}
 	if incoming != nil && incoming.aborted() {
 		a.close()
 		return nil, fmt.Errorf("更新启动已取消")
 	}
-	showWindow.Call(h, 4) // SW_SHOWNOACTIVATE.
+	if err := a.draw(time.Now(), true); err != nil {
+		a.close()
+		return nil, err
+	}
 	a.preferencesReady = incoming == nil
 	if restored && a.preferencesReady {
 		a.savePreferences() // Persists relocation if a monitor disappeared while closed.

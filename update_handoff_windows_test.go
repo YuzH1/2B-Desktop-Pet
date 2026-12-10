@@ -57,7 +57,7 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	sha := sha256.Sum256(update)
-	tag := "v1.9.3"
+	tag := "v1.9.4"
 	name := assetName(runtime.GOARCH)
 	asset := updateAsset{Name: name, State: "uploaded", Size: int64(len(update)),
 		Digest: fmt.Sprintf("sha256:%x", sha), URL: "https://github.com/" + repo + "/releases/download/" + tag + "/" + name}

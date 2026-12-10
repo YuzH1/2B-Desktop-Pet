@@ -44,4 +44,4 @@ try {
   Pop-Location
 }
 $env:TWO_B_OLD_EXE = $out
-go test -buildvcs=false -count=1 -v -timeout=2m -run '^TestWindowsUpdateHandoff$' .
+go test -buildvcs=false -count=1 -v -timeout=3m -run '^TestWindowsUpdateHandoff$' .

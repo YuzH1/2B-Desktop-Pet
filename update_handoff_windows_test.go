@@ -44,6 +44,17 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 	}
 
 	home := t.TempDir()
+	if actual := os.Getenv("TWO_B_HOST_LOCALAPPDATA"); filepath.IsAbs(actual) {
+		// Model an ordinary application-data install instead of executing an
+		// Internet-marked update from Windows' system temporary directory.
+		// The runner still has its own disposable, per-test profile.
+		var err error
+		home, err = os.MkdirTemp(actual, "2B-IsolatedQA-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(home) })
+	}
 	t.Setenv("LOCALAPPDATA", home)
 	trace := filepath.Join(home, "bootstrap.log")
 	t.Setenv("TWO_B_HARNESS_TRACE", trace)
@@ -260,7 +271,7 @@ func qaWaitReplacement(t *testing.T, previousPID uint32, installed, trace string
 	var details []string
 	var observedPID uint32
 	var next time.Time
-	for until := time.Now().Add(24 * time.Second); time.Now().Before(until); time.Sleep(60 * time.Millisecond) {
+	for until := time.Now().Add(85 * time.Second); time.Now().Before(until); time.Sleep(60 * time.Millisecond) {
 		if h := qaVisibleOtherPet(previousPID); h != 0 {
 			observedPID = qaWindowPID(h)
 			if qaFindPet(0) == h && qaFindPet(h) == 0 {

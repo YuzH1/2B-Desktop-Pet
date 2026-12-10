@@ -241,6 +241,7 @@ type desktopApp struct {
 	candyStarted         time.Time
 	candySide            podSide
 	focus                focusTimer
+	music                musicControl
 	focusCue             time.Time
 	focusDone            bool
 	fullscreen           fullscreenGuard
@@ -286,6 +287,7 @@ func (a *desktopApp) draw(now time.Time, force bool) error {
 	defer func() { a.painting = false }()
 	c := a.center()
 	hidden := a.fullscreen.hidden(a.hwnd, c, now)
+	a.music.sync(now, !hidden && a.incoming == nil)
 	if a.focus.tick(now) {
 		a.focusDone = true
 		if !hidden {
@@ -337,7 +339,15 @@ func (a *desktopApp) draw(now time.Time, force bool) error {
 	a.last = now
 	podTick := next.pod
 	next.pod = 0 // Pod ticks must never invalidate the 2B-only render cache.
-	if f := candyAt(now, a.candyStarted); f.active && !a.press.active {
+	candy := candyAt(now, a.candyStarted)
+	_, waving := a.anim.greet.poseAt(now)
+	interrupted := a.press.active || next.row == 4 || next.reaction.kind != noReaction ||
+		candy.active || waving || recently(a.anim.pat.started, now, patTime)
+	if dancing, ok := a.music.frame(now, interrupted); ok {
+		next = dancing
+		a.anim.doze = doze{}
+	}
+	if f := candy; f.active && !a.press.active {
 		if a.candySide == podNoSide && a.companion.visible {
 			a.candySide = a.companion.side
 		}
@@ -412,6 +422,7 @@ const (
 	menuCandy      = 16
 	menuFocusStart = 17
 	menuFocusStop  = 18
+	menuMusic      = 19
 )
 
 // A preview identifies itself without advancing the stable update channel.
@@ -454,6 +465,11 @@ func (a *desktopApp) menu() {
 	}
 	append(0, menuCandy, "Pod 送糖")
 	append(0x800, 0, "")
+	append(checked(a.music.enabled), menuMusic, "音乐律动")
+	if a.music.enabled {
+		append(0x3, 0, a.music.label(now))
+	}
+	append(0x800, 0, "")
 	if a.focus.active() {
 		append(0x3, 0, "专注剩余 "+focusRemainingLabel(a.focus.remaining(now)))
 		append(0, menuFocusStop, "取消专注计时")
@@ -470,10 +486,11 @@ func (a *desktopApp) menu() {
 	append(0, 6, "回到右下角")
 	append(0x800, 0, "")
 	label := appVersion
-	if previewLabel != "" {
-		label = previewLabel
+	if previewLabel == "" {
+		append(0, 15, "检查更新（"+label+"）")
+	} else {
+		append(0x3, 0, previewLabel)
 	}
-	append(0, 15, "检查更新（"+label+"）")
 	append(0, 7, "退出 2B")
 	// A deliberate right click may focus this standard system menu. Normal
 	// painting, movement, and window startup never activate the desktop pet.
@@ -486,7 +503,12 @@ func (a *desktopApp) menu() {
 func (a *desktopApp) menuCommand(cmd uintptr, p point, now time.Time) {
 	switch cmd {
 	case 15:
-		a.checkUpdates()
+		if previewLabel == "" {
+			a.checkUpdates()
+		}
+	case menuMusic:
+		a.music.enabled = !a.music.enabled
+		a.music.sync(now, !a.fullscreenHidden && a.incoming == nil)
 	case 1:
 		a.changeFollow(followNearby)
 	case 8:
@@ -726,6 +748,8 @@ func createDesktop(incoming *incomingHandoff) (*desktopApp, error) {
 }
 
 func (a *desktopApp) close() {
+	a.music.enabled = false
+	a.music.sync(time.Time{}, false)
 	if a.updater.cancel != nil {
 		a.updater.cancel()
 	}
@@ -851,7 +875,7 @@ func runDesktop() error {
 	defer a.close()
 	// A previously selected update is tried with the same visible-window
 	// handshake. Opening an older shortcut never leaves an empty desktop.
-	if repo, root, _ := localUpdateChannel(); root != "" {
+	if repo, root, _ := localUpdateChannel(); previewLabel == "" && root != "" {
 		if selected, path := managedSelection(root, appVersion, runtime.GOARCH); path != "" {
 			a.beginUpdateHandoff(repo, root, path, selected, true)
 		}

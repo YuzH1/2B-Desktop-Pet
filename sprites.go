@@ -76,6 +76,7 @@ type bank struct {
 	floor         [sheetRows][8]int
 	lifeShape     []lifeRow
 	pod           [podPhases]podBitmap
+	dance         [danceCount][]byte
 }
 
 // Interpolate colors in premultiplied-alpha space and store top-down BGRA,
@@ -95,37 +96,52 @@ func newBank(width int) (*bank, error) {
 	b := &bank{width: width, height: (width*cellH + cellW/2) / cellW, pod: pod}
 	b.lifeShape = makeLifeShape(b.height)
 	xTab, yTab := makeFilter(cellW, b.width), makeFilter(cellH, b.height)
+	if err := b.prepareDance(xTab, yTab); err != nil {
+		return nil, err
+	}
 	for row, count := range validColumns {
 		for col := 0; col < count; col++ {
-			buf := make([]byte, b.width*b.height*4)
-			for y, yy := range yTab {
-				for x, xx := range xTab {
-					i0 := img.PixOffset(col*cellW+xx.left, row*cellH+yy.left)
-					i1 := img.PixOffset(col*cellW+xx.right, row*cellH+yy.left)
-					i2 := img.PixOffset(col*cellW+xx.left, row*cellH+yy.right)
-					i3 := img.PixOffset(col*cellW+xx.right, row*cellH+yy.right)
-					dst := (y*b.width + x) * 4
-					for out := 0; out < 4; out++ {
-						k := out
-						if out < 3 {
-							k = 2 - out
-						}
-						a := (256-xx.q)*int(img.Pix[i0+k]) + xx.q*int(img.Pix[i1+k])
-						c := (256-xx.q)*int(img.Pix[i2+k]) + xx.q*int(img.Pix[i3+k])
-						buf[dst+out] = byte(((256-yy.q)*a + yy.q*c + 32768) >> 16)
-					}
-					if buf[dst+3] > 16 {
-						b.floor[row][col] = y + 1
-					}
-				}
-			}
+			buf, floor := b.scaledSprite(img, row, col, xTab, yTab)
+			b.floor[row][col] = floor
 			b.pixels[row][col] = buf
 		}
 	}
 	return b, nil
 }
 
+// Scale a source cell once when opening or resizing the window.
+func (b *bank) scaledSprite(img *image.RGBA, row, col int, xTab, yTab []spring) ([]byte, int) {
+	buf := make([]byte, b.width*b.height*4)
+	floor := 0
+	for y, yy := range yTab {
+		for x, xx := range xTab {
+			i0 := img.PixOffset(col*cellW+xx.left, row*cellH+yy.left)
+			i1 := img.PixOffset(col*cellW+xx.right, row*cellH+yy.left)
+			i2 := img.PixOffset(col*cellW+xx.left, row*cellH+yy.right)
+			i3 := img.PixOffset(col*cellW+xx.right, row*cellH+yy.right)
+			dst := (y*b.width + x) * 4
+			for out := 0; out < 4; out++ {
+				k := out
+				if out < 3 {
+					k = 2 - out
+				}
+				a := (256-xx.q)*int(img.Pix[i0+k]) + xx.q*int(img.Pix[i1+k])
+				c := (256-xx.q)*int(img.Pix[i2+k]) + xx.q*int(img.Pix[i3+k])
+				buf[dst+out] = byte(((256-yy.q)*a + yy.q*c + 32768) >> 16)
+			}
+			if buf[dst+3] > 16 {
+				floor = y + 1
+			}
+		}
+	}
+	return buf, floor
+}
+
 func (b *bank) paint(dst []byte, p pose) {
+	if p.music.figure != danceNone {
+		b.paintDance(dst, p.music)
+		return
+	}
 	b.paintSprite(dst, p)
 	if p.reaction.kind != noReaction {
 		b.decorate(dst, p)

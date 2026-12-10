@@ -110,7 +110,7 @@ func TestWindowsConfirmedRestart(t *testing.T) {
 	// Finally approve the same locally built candidate and drive the
 	// actual app's success callback. The new pet is already visible then.
 	root := t.TempDir()
-	d := installRecord{Tag: "v1.9.4", Digest: "test-commit", Size: 1}
+	d := installRecord{Tag: appVersion, Digest: "test-commit", Size: 1}
 	ctx3, cancel3 := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel3()
 	if err := run(ctx3, newExe, func(signal func() error) error { return commitUpdate(root, d, signal) }); err != nil {

@@ -57,7 +57,11 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	sha := sha256.Sum256(update)
-	tag := "v1.9.4"
+	tag := appVersion
+	oldTag := os.Getenv("TWO_B_OLD_TAG")
+	if oldTag == "" {
+		oldTag = "v1.9.2"
+	}
 	name := assetName(runtime.GOARCH)
 	asset := updateAsset{Name: name, State: "uploaded", Size: int64(len(update)),
 		Digest: fmt.Sprintf("sha256:%x", sha), URL: "https://github.com/" + repo + "/releases/download/" + tag + "/" + name}
@@ -73,7 +77,7 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 		return nil, errors.New("unexpected test URL")
 	})
 	ctx := context.Background()
-	offer, err := queryUpdate(ctx, client, repo, "v1.9.2", runtime.GOARCH)
+	offer, err := queryUpdate(ctx, client, repo, oldTag, runtime.GOARCH)
 	if err != nil || offer.Tag != tag {
 		t.Fatalf("update check: %v, %q", err, offer.Tag)
 	}
@@ -155,15 +159,16 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The old launcher reads the validated selection, releases the mutex,
-	// and uses Windows ShellExecute to open the new GUI.
+	// The old launcher reads the validated selection and uses Windows
+	// ShellExecute to open the new GUI. A confirmed-handoff launcher can
+	// briefly display its existing window first.
 	// The candidate was compiled on this VM and never fetched. First
 	// exercise it as a local executable; the Internet-marked path is
 	// exercised below separately without removing any provenance marker.
 	selectRecord(selected)
 	restarted := run()
-	h = qaWaitPet(t)
-	if strings.EqualFold(qaImagePath(t, h), install) == false || qaWindowPID(h) == uint32(restarted.Process.Pid) {
+	h = qaWaitReplacement(t, uint32(restarted.Process.Pid))
+	if !stringsEqualPath(qaImagePath(t, h), install) {
 		t.Fatalf("the visible pet did not switch to the selected executable: %q", qaImagePath(t, h))
 	}
 	t.Cleanup(func() {
@@ -197,10 +202,10 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 	// Do not dismiss, bypass, or alter any Windows security prompts.
 	// If Windows waits on one, report that separately from the tested
 	// application restart instead of claiming unattended success.
-	run()
+	started := run()
 	until := time.Now().Add(12 * time.Second)
 	for time.Now().Before(until) {
-		if q := qaFindPet(0); q != 0 {
+		if q := qaVisibleOtherPet(uint32(started.Process.Pid)); q != 0 {
 			if !strings.EqualFold(qaImagePath(t, q), install) {
 				qaClosePet(t, q)
 				t.Fatal("Internet-marked update did not open the selected executable")
@@ -220,6 +225,27 @@ func TestWindowsUpdateHandoff(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("Internet-marked launch did not open a pet; visible Windows titles: %v", qaWindowTitles())
+}
+
+// The incumbent can still be visible during a confirmed restart.
+func qaVisibleOtherPet(previousPID uint32) uintptr {
+	for h := qaFindPet(0); h != 0; h = qaFindPet(h) {
+		if visible, _, _ := petWindowVisible.Call(h); visible != 0 && qaWindowPID(h) != previousPID {
+			return h
+		}
+	}
+	return 0
+}
+
+func qaWaitReplacement(t *testing.T, previousPID uint32) uintptr {
+	t.Helper()
+	for until := time.Now().Add(12 * time.Second); time.Now().Before(until); time.Sleep(60 * time.Millisecond) {
+		if h := qaVisibleOtherPet(previousPID); h != 0 && qaFindPet(0) == h && qaFindPet(h) == 0 {
+			return h
+		}
+	}
+	t.Fatalf("the confirmed replacement did not become the only visible pet; Windows titles: %v", qaWindowTitles())
+	return 0
 }
 
 func qaFindPet(after uintptr) uintptr {

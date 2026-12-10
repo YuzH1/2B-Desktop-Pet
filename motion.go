@@ -21,6 +21,7 @@ type pose struct {
 	breathQ, leanQ int
 	reaction       reactionFrame
 	candy          candyFrame
+	music          musicPaint
 	pod            uint16
 }
 
